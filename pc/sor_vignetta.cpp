@@ -232,7 +232,9 @@ namespace
 // 0x30FF6C; apply_effect also runs its timer, update_cross_fade 0x2BDED0, so without it a fade would never end), and
 // 1 base (screfc_base 0x2E2640): it draws nothing, it only copies the area's scene values (0x4E4810/18/20) that the
 // camera (make_view_matF), the models, the scene fog and the water's stencil (c_water.cpp scr0_stencil_tag) read.
-// Every other kind is skipped: what the full patch removes, but for those three and the fog past its end. The water
+// 7 directional_glow, since 24/12/2026: the light the torches throw on the walls (without it area 043 was a fifth darker,
+// measured). 13 light_glare and 14 lens_flare, since 28/12/2026: the sun and its rings on the lens.
+// 21 gamma_correct, same day as 7: the area's own light curve, no veil and no blur (area 0E0 53 -> 69 of mean light, ORIGINAL 70). Every other kind is skipped: what the full patch removes, but for those five and the fog past its end. The water
 // effect is kept in case it draws somewhere (in 052 it changes nothing visible). Gameplay code that only reads an
 // effect (Effect_get_water_height reads the water slot) is not affected: the slots stay as they are.
 // For tests only: SOR_NO_POST_KEEP=1,18,20 picks the kinds kept (an empty list keeps nothing = the full patch).
@@ -243,6 +245,7 @@ namespace
     const uint32_t kAreaNo = SA(0x4BE2E8u);      // Global.Area_no (ushort)
     PS2Runtime::RecompiledFunction g_apply = nullptr;
     bool g_applyLogged = false;
+    bool g_cleanShadows = false;
     bool g_keep[32] = {};
     bool g_fogFar = false;
     // Dim fogs (17/11/2026, the author with CLEAN: "in alcuni punti è molto scuro, tipo nella foresta nella prima scena
@@ -346,7 +349,13 @@ namespace
             g_waterLast = std::chrono::steady_clock::now();
             g_waterEver = true;
         }
-        const bool keep = id < 32u && g_keep[id];
+        // Areas 030, 033, 034 and 036, the Circus: with CLEAN the far stands were bare and as sharp as the near ones (31/12/2026, the author:
+        // «è un po' spoglia, soprattutto in lontananza»). There 12 light_scattering only fades what is far: kept.
+        // SOR_CIRCUS_HAZE=0: skipped as elsewhere.
+        static const bool circus = [] { const char *e = std::getenv("SOR_CIRCUS_HAZE"); return !(e && *e == '0'); }();
+        uint16_t here;
+        std::memcpy(&here, rdram + kAreaNo, 2);
+        const bool keep = id < 32u && (g_keep[id] || (circus && id == 12u && (here == 0x030u || here == 0x033u || here == 0x034u || here == 0x036u)));
         uint8_t *const effSlot = rdram + (GPR_U32(ctx, 5) & PS2_RAM_MASK);
         const bool darkKept = id == kPostFog && !keep && g_darkFogPct > 0 && darkFog(effSlot); // a dark fog: kept
         const bool fogFar = !darkKept && id == kPostFog && g_fogFar && waterSeen(); // the fog past its end, water area
@@ -486,8 +495,13 @@ namespace
             else
             {
                 g_keep[1] = true;  // base: no drawing, the area's scene values
+                g_keep[7] = true;  // the torches' glow (24/12/2026, the author: CLEAN «non va a toccare la luce delle torce»)
+                g_keep[13] = true; // the sun's own light: without it the lens rings circle an empty spot
+                g_keep[14] = true; // the sun's lens flare (28/12/2026, the author: "Quello si può rimettere?"); 12, the grey veil, stays off
+                g_keep[17] = true; // the heat's shimmer far away (26/12/2026, the author, first arena: «quella è da rimettere»)
                 g_keep[18] = true; // water
                 g_keep[20] = true; // cross fades
+                g_keep[21] = true; // gamma: a light curve, no veil and no blur (24/12/2026)
             }
             for (uint32_t id = 1; id < 32u; ++id)
                 if (g_keep[id])
@@ -513,6 +527,7 @@ namespace
                                      : ", gradation_fog past its end in water areas";
         }
         rt.registerFunction(kApplyEffect, applyEffectSkipped);
+        g_cleanShadows = selective && !full;
         if (full)
             std::printf("[sor] post-processing off (SOR_GABO_NOPOST=1, Gabominated's patch: classSCREFC::apply_effect "
                         "0x%06X not run)\n", kApplyEffect);
@@ -520,6 +535,158 @@ namespace
             std::printf("[sor] post-processing off (SOR_NO_POST=1, idea of Gabominated's patch: classSCREFC::apply_effect "
                         "0x%06X runs only for: %s)\n", kApplyEffect, kept.empty() ? "nothing" : kept.c_str());
         std::fflush(stdout);
+    }
+}
+
+// One pass after the last fog group, before HUD. Zero disables each family.
+bool sorMenuPageOn();
+// For trying a strength while the game runs, no rebuild (29/12/2026): light-test.txt in the game's folder, lines
+// "0E9 110" (area, percent), read again every two seconds. Not in the package; without the file nothing changes.
+static int lightTest(uint16_t area)
+{
+    static std::chrono::steady_clock::time_point next{};
+    static int of[0x200];
+    const auto now = std::chrono::steady_clock::now();
+    if (now >= next)
+    {
+        next = now + std::chrono::seconds(2);
+        for (int &v : of) v = -1;
+        if (FILE *f = std::fopen("light-test.txt", "r"))
+        {
+            unsigned a;
+            int v;
+            while (std::fscanf(f, "%x %d", &a, &v) == 2)
+                if (a < 0x200u) of[a] = v < 0 ? 0 : v > 150 ? 150 : v;
+            std::fclose(f);
+        }
+    }
+    return area < 0x200u ? of[area] : -1;
+}
+
+static int shadowStrength(uint16_t area)
+{
+    if (const int test = lightTest(area); test >= 0) return test;
+    const auto setting = [](const char *key, int fallback) {
+        const char *value = std::getenv(key);
+        const int percent = value && *value ? std::atoi(value) : fallback;
+        return percent < 0 ? 0 : percent > 150 ? 150 : percent;
+    };
+    static const int forest = setting("SOR_FOREST_LIFT", 75);
+    static const int crowd = setting("SOR_CROWD_LIFT", 50);
+    static const int house = setting("SOR_HOUSE_LIFT", 75); // 29/12/2026, the author: the house of Pansa, shadows too dark
+    struct Lift { uint16_t area; int strength; };
+    static const Lift lifts[] = {
+        {0x050, forest}, {0x051, forest * 2 / 3}, /* 28/12: too bright at 75 */ {0x052, forest}, {0x053, forest},
+        {0x054, forest}, {0x055, forest}, {0x056, forest * 19 / 15}, /* 29/12: 95, chosen by the author in the game */
+        {0x0A0, crowd}, {0x0E8, crowd}, {0x020, house * 17 / 15}, /* 30/12: 85 */
+    };
+    for (const auto &lift : lifts)
+        if (lift.area == area) return lift.strength;
+    // Only compensate for missing light in CLEAN. Leave the existing areas above unchanged.
+    if (!g_cleanShadows) return 0;
+    static const int dark = setting("SOR_DARK_LIFT", 75);
+    // 30/12/2026, tried by the author while playing chapter 1 on the American disc (light-test.txt): 021, 0E9, 0E0, 0EF, 040, 041,
+    // 042, 045 are his. The others come from the light measured in each area, CLEAN against ORIGINAL: 90 where a dark area
+    // lost light, 50 where a bright one did. Percent, scaled by SOR_DARK_LIFT (75 = as written).
+    static const Lift cleanLifts[] = {
+        // chapter 2, chosen by the author while playing (30/12/2026)
+        {0x010, 50 * dark / 75}, {0x011, 90 * dark / 75}, {0x012, 50 * dark / 75}, {0x013, 50 * dark / 75}, {0x015, 50 * dark / 75},
+        {0x016, 50 * dark / 75}, {0x079, 50 * dark / 75}, {0x0E3, 50 * dark / 75}, {0x0EE, 50 * dark / 75}, {0x023, 75 * dark / 75},
+        {0x021, 85 * dark / 75}, {0x024, 90 * dark / 75}, {0x031, 90 * dark / 75}, {0x032, 90 * dark / 75}, {0x033, 50 * dark / 75},
+        {0x034, 50 * dark / 75}, {0x035, 50 * dark / 75}, {0x036, 50 * dark / 75}, {0x037, 50 * dark / 75}, {0x038, 50 * dark / 75},
+        {0x040, 50 * dark / 75}, {0x041, 75 * dark / 75}, {0x042, 50 * dark / 75}, {0x043, 75 * dark / 75}, {0x045, 25 * dark / 75},
+        {0x060, 90 * dark / 75}, {0x061, 90 * dark / 75}, {0x063, 90 * dark / 75}, {0x075, 50 * dark / 75}, {0x080, 90 * dark / 75}, {0x081, 50 * dark / 75}, {0x084, 50 * dark / 75}, {0x085, 90 * dark / 75}, {0x086, 50 * dark / 75},
+        {0x088, 50 * dark / 75}, {0x089, 50 * dark / 75}, {0x090, 50 * dark / 75}, {0x0A4, 50 * dark / 75}, {0x0A6, 50 * dark / 75},
+        {0x0A7, 50 * dark / 75}, {0x0B0, 50 * dark / 75}, {0x0B1, 90 * dark / 75}, {0x0B3, 50 * dark / 75}, {0x0B4, 90 * dark / 75}, {0x0B7, 50 * dark / 75},
+        {0x0B8, 90 * dark / 75}, {0x0B9, 90 * dark / 75}, {0x0BA, 50 * dark / 75}, {0x0BD, 90 * dark / 75}, {0x0C5, 90 * dark / 75},
+        {0x0C6, 90 * dark / 75}, {0x0C7, 90 * dark / 75}, {0x0C8, 90 * dark / 75}, {0x0C9, 50 * dark / 75}, {0x0D0, 50 * dark / 75},
+        {0x0D1, 50 * dark / 75}, {0x0E0, 50 * dark / 75}, {0x0E2, 50 * dark / 75}, {0x0E5, 75 * dark / 75}, {0x0E7, 75 * dark / 75},
+        {0x0E9, 90 * dark / 75}, {0x0EF, 50 * dark / 75}, {0x0F0, 50 * dark / 75}, {0x0F1, 50 * dark / 75}, {0x0F2, 50 * dark / 75},
+        {0x0F3, 90 * dark / 75}, {0x0F4, 50 * dark / 75}, {0x0F5, 50 * dark / 75}, {0x102, 90 * dark / 75}, {0x103, 75 * dark / 75},
+        {0x104, 75 * dark / 75}, {0x105, 90 * dark / 75}, {0x106, 75 * dark / 75}, {0x107, 90 * dark / 75}, {0x111, 50 * dark / 75}, {0x112, 50 * dark / 75},
+        {0x113, 50 * dark / 75}, {0x114, 50 * dark / 75}, {0x115, 50 * dark / 75}, {0x116, 50 * dark / 75}, {0x117, 50 * dark / 75}, {0x118, 50 * dark / 75}, {0x119, 50 * dark / 75},
+    };
+    for (const auto &lift : cleanLifts)
+        if (lift.area == area) return lift.strength;
+    return 0;
+}
+
+bool sorForestPass(uint8_t *rdram, uint32_t self, uint32_t sp, uint32_t group)
+{
+    uint16_t area;
+    std::memcpy(&area, rdram + kAreaNo, sizeof area);
+    const int strength = shadowStrength(area);
+    if (!strength || group >= 18u || sorMenuPageOn()) return false;
+    auto word = [&](uint32_t p) {
+        uint32_t n;
+        std::memcpy(&n, rdram + (p & PS2_RAM_MASK), sizeof n);
+        return n;
+    };
+    bool found = false;
+    // No fog at all this frame (CLEAN takes both away in 056, the arena of Barca): the last group used up to 12, where
+    // the fog stands in the other areas (29/12/2026: the curve never ran there).
+    bool fogs = false;
+    uint32_t lastGroup = 0;
+    for (uint32_t g = 0; g < 18u; ++g)
+    {
+        const uint32_t count = word(sp + 0x70u + 4u*g);
+        if (count > kSlots) return false;
+        if (count && g <= 12u) lastGroup = g;
+        for (uint32_t i = 0; i < count; ++i)
+        {
+            const uint32_t slot = word(sp + 0xC0u + 64u*g + 4u*i);
+            if (slot - self >= kSlots * kSlotSize || (slot - self) % kSlotSize) return false;
+            fogs |= rdram[slot & PS2_RAM_MASK] == kPostFog;
+        }
+    }
+    if (!fogs && group != lastGroup) return false;
+    for (uint32_t g = group; fogs && g < 18u; ++g)
+    {
+        const uint32_t count = word(sp + 0x70u + 4u*g);
+        if (count > kSlots) return false;
+        for (uint32_t i = 0; i < count; ++i)
+        {
+            const uint32_t slot = word(sp + 0xC0u + 64u*g + 4u*i);
+            if (slot - self >= kSlots * kSlotSize || (slot - self) % kSlotSize) return false;
+            if (rdram[slot & PS2_RAM_MASK] != kPostFog) continue;
+            if (g != group) return false;
+            found = true;
+        }
+        if (!found) return false;
+    }
+    const uint32_t cursor = word(self + 0x783Cu), end = word(SA(0x4ECD3Cu) + 4u);
+    const bool space = cursor && cursor < end && end - cursor >= 0x10000u;
+    static int last = -1;
+    const int state = 2 * area + int(space);
+    if (last != state)
+    {
+        last = state;
+        std::printf("[sor] area %03X shadow curve %d%%: %s, group %u\n", unsigned(area), strength,
+                    space ? "gamma pass" : "skipped (packet space)", group);
+        std::fflush(stdout);
+    }
+    return space;
+}
+
+// Same 256-entry layout as screfc_gamma_correct. Preserve the index in alpha.
+// Default: lift channels through 24 by 75%, tapering to zero lift at 112. Black stays black.
+void sorForestPalette(uint8_t *rdram, uint32_t address)
+{
+    uint16_t area;
+    std::memcpy(&area, rdram + kAreaNo, sizeof area);
+    const unsigned strength = shadowStrength(area);
+    // River: end the taper early. Leave far fog (104,124,124) and bright
+    // channels unchanged. No added grey floor or changes to the water packet.
+    const unsigned limit = area == 0x052u ? 96u : 112u;
+    const unsigned span = limit - 24u;
+    for (unsigned i = 0; i < 256; ++i)
+    {
+        const unsigned d = i < limit ? limit - i : 0;
+        const unsigned denom = 100 * span * span;
+        const unsigned gain = i <= 24 ? i * span * span : 24 * d * d;
+        const unsigned value = i + (gain * strength + denom/2) / denom;
+        const uint32_t entry = (i << 24) | (value * 0x010101u);
+        std::memcpy(rdram + ((address + 4*i) & PS2_RAM_MASK), &entry, sizeof entry);
     }
 }
 
@@ -580,5 +747,71 @@ void sorVignettaInstalla(PS2Runtime &rt)
     rt.registerFunction(kMove, moveWithoutVeil);
     std::printf("[sor] vignette off%s%s (classSCREFC::move 0x%06X)\n", noHaze ? ", haze off" : "",
                 noDof ? ", depth of field off" : "", kMove);
+    std::fflush(stdout);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Menu letters without the game's 8 outline copies (20/11/2026, the author). classMESSAGE::disp_char_sub (0x215120,
+// called for every letter by classMESSAGE::disp 0x2159B0 and print_move_sub 0x216FBC) draws the letter once, then,
+// when its attribute (a3) has bit 0x2000 and the colour table 0x441410 gives an outline colour, draws it 8 more times
+// one step around (offsets table 0x49EF70, 0x215598..0x215774) and behind it: that is the black edge of the game's
+// pixel font. With the HD letters of the menus-hd pack (Georgia, mods/review/letters_font.py) the 8 copies show as
+// three-fold tips, so the wrapper clears bit 0x2000 before the call: only the outline loop reads it (and the packet
+// size at 0x21517C, smaller without it). On only when menus-hd holds the HD letters (palette bc925e65b1590d42);
+// SOR_FONT_OUTLINE=1 keeps the game's outline anyway. Both discs (21/11: on the American one the 8 copies made the
+// letters' shadows uneven and the memory card's letters paler; its twin of the function has the same size).
+#include <filesystem>
+namespace
+{
+    PS2Runtime::RecompiledFunction g_dispChar = nullptr;
+    const uint32_t kDispChar = SA(0x215120u);
+
+    void dispCharNoOutline(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
+    {
+        if (ctx->pc != kDispChar)
+        {
+            g_dispChar(rdram, ctx, rt);
+            return;
+        }
+        SET_GPR_U64(ctx, 7, GPR_U64(ctx, 7) & ~0x2000ull);
+        // Without the 8 copies behind it the letter shows see-through (its alpha comes from the colour table, and the
+        // copies used to fill it in): draw it twice on the same spot, so it gets solid with no shifted tips. The second
+        // call starts from the same registers (each call takes its own packet, packet_malloc 0x1E8F00); it runs only
+        // when the first one came back to the caller normally.
+        const R5900Context before = *ctx;
+        const uint32_t ra = GPR_U32(ctx, 31);
+        g_dispChar(rdram, ctx, rt);
+        if (ctx->pc != ra)
+            return;
+        *ctx = before;
+        g_dispChar(rdram, ctx, rt);
+    }
+
+    bool hdLettersInPack()
+    {
+        std::error_code ec;
+        const std::filesystem::path d = std::filesystem::path("textures") / SOR_DISC_SERIAL / "replacements" / "menus-hd";
+        for (std::filesystem::directory_iterator it(d, ec), end; !ec && it != end; it.increment(ec))
+            if (it->path().filename().string().find("-bc925e65b1590d42-") != std::string::npos ||
+                it->path().filename().string().find("-5212b35fe81c01bd-") != std::string::npos)   // the American letters
+                return true;
+        return false;
+    }
+}
+
+void sorFontOmbraInstalla(PS2Runtime &rt)
+{
+    const char *keep = std::getenv("SOR_FONT_OUTLINE");
+    if ((keep && std::strcmp(keep, "1") == 0) || !hdLettersInPack())
+        return;
+    g_dispChar = rt.lookupFunction(kDispChar);
+    if (!g_dispChar)
+    {
+        std::printf("[sor] HD letters: classMESSAGE::disp_char_sub 0x%06X not found, outline stays\n", kDispChar);
+        std::fflush(stdout);
+        return;
+    }
+    rt.registerFunction(kDispChar, dispCharNoOutline);
+    std::printf("[sor] HD letters: the game's 8 outline copies off (classMESSAGE::disp_char_sub 0x%06X)\n", kDispChar);
     std::fflush(stdout);
 }

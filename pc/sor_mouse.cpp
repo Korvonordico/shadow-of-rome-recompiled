@@ -97,6 +97,10 @@ bool sorPannelloAperto();             // pc/sor_profilo.cpp: the engine panel (F
 void sorGsRiprendi();                 // pc/sor_profilo.cpp: the video card's window shown again, fitted to the game window
 void sorFocusPerso();                  // pc/sor_profilo.cpp: the window in front written in the log
 void sorGsAdatta();                    // pc/sor_profilo.cpp: the video card's window as big as the game window
+bool sorRawMouseStart();               // pc/sor_mouse_raw.cpp: every movement read as it arrives, on its own thread
+bool sorRawMouseOwnsInput();
+void sorRawMouseStop();
+void sorRawMouseTake(float &x, float &y);
 unsigned sorTastiMouseUsati();        // pc/sor_tasti.cpp: bit i = mouse input i (MOUSE_LEFT ... WHEEL_DOWN) does an action
 
 namespace
@@ -128,9 +132,92 @@ namespace
     // clamped to -0x280..0x154, func_131DA0). Its target is not reset each frame, so the hold writes it too.
     // (10/11/2026, the author: crouched, the mouse did not turn the view as when standing.)
     const uint8_t kCrouchType = 0x0A;
+    // mCtrl_type 8 and 9 = move_type15 (0x2626A0), his back flat against a wall. Its yaw is the wall's angle (+0x170) plus
+    // an offset of its own (+0xFE, kept in -0x300..0x300), moved by fixed steps with the virtual pad bits; the pitch is
+    // pulled a part of the way each frame towards +0xFC (-0x280..0x154). With the mouse as a stick it was jerky and late
+    // (29/12/2026, the author: «quando e' appoggiato al muro il mouse ... non e' fluido, ha anche un po' di ritardo»), so
+    // there the mouse writes the offset and both pitches. SOR_MOUSE_WALL=0: as before.
+    bool alMuro(int tipo) { return tipo == 8 || tipo == 9; }
+    // mCtrl_type 0x0B = the same move_type15, 300 units away, while the player has the flag 0x4020 (+0x20): ladders
+    // (30/12/2026, the author: there too the mouse worked like a pad). Same words, same way. SOR_MOUSE_LADDER=0: as before.
+    bool sullaScala(int tipo)
+    {
+        static const bool on = [] { const char *e = std::getenv("SOR_MOUSE_LADDER"); return !(e && *e == '0'); }();
+        return on && tipo == 0x0B;
+    }
+    // mCtrl_type 0x15 = move_type1b (0x260750), the fight with Arcanas (area 107): nearly a copy of move_type07, same yaw and
+    // pitch in Camera.mDir_y / mDir_x, same range (30/12/2026, the author: there the mouse worked like a pad). With an enemy
+    // locked (player +0x6D8) it calls move_type08 and turns by itself: then it is left alone. SOR_MOUSE_BOSS=0: as before.
+    const uint8_t kBossType = 0x15;
+    uint32_t agganciato() // the enemy the player has locked (player +0x6D8), 0 = none
+    {
+        const auto word = [](uint32_t a) { uint32_t v = 0; std::memcpy(&v, g_rdram + a, 4); return v; };
+        const uint32_t node = word(SA(0x4E69E0u)), p = node >= 0x100000u && node < 0x2000000u - 8u ? word(node + 4) : 0;
+        return p >= 0x100000u && p < 0x1FF8000u ? word(p + 0x6D8) : 0;
+    }
+    // mCtrl_type 7 = move_type0b (0x263110), the chariot race (areas 0x30, 0x33, 0x34, 0x36, 0x37; 31/12/2026, the author:
+    // there the mouse worked like the pad). Its yaw follows the chariot, plus the angle of the right stick (+0xF4, +0xF6, only
+    // with a bit of 0xF000 in +0xE0); the pitch comes from a table by camera distance (cam_mode_dir). While he drives
+    // (step +0x17E = 2) the mouse keeps an angle of its own from the chariot, given as a stick pushed that way, and moves the
+    // table's pitch for that one call. The centre button puts it back behind. SOR_MOUSE_CHARIOT=0: as before.
+    const uint8_t kChariotType = 7;
+    const uint32_t kMoveChariot = SA(0x263110u);
+    const uint32_t kChariotYaw = SA(0x4B1CC0u);   // dir_y_rev (short): the yaw of the last frame, which it eases from
+    const uint32_t kChariotPitch = SA(0x4B0D90u); // cam_mode_dir (short[]), by +0x184
+    PS2Runtime::RecompiledFunction g_nextChariot = nullptr;
+    float g_carYaw = 0.0f, g_carPitch = 0.0f; // from the chariot's own view, 0x1000 = one turn
+    float g_carTurn = 0.0f;                   // the yaw added in this frame
+    bool g_car = false;
+    bool g_carSteer = false;                  // Camera_ctrl +0xDA is ours
+    // move_type07 while the camera follows a locked enemy (lockTurn): in the same frame the game would add a turn of its own,
+    // up to 11 degrees towards where he faces, and the right stick's 3: felt as a jerk at every change of enemy.
+    const uint32_t kMoveNormal = SA(0x264BE0u);
+    PS2Runtime::RecompiledFunction g_nextNormal = nullptr;
+    bool g_onEnemy = false;
+    // The same turn with nobody locked (1/1/2027, the author: «quando la telecamera e' libera e premo R1 ... c'e' un micro
+    // scatto»): while R1 is held the game pulls the view behind him, and the hold put it back at every frame, so the view
+    // jumped aside by one step (up to 22 degrees) and came back on release. SOR_LOCK_JERK=1: as before.
+    bool g_held = false;
+    bool sulCarro(int tipo)
+    {
+        static const bool on = [] { const char *e = std::getenv("SOR_MOUSE_CHARIOT"); return !(e && *e == '0'); }();
+        return on && g_nextChariot && tipo == kChariotType && g_rdram[kCamCtrl + 0x17E] == 2;
+    }
+    bool delBoss(int tipo)
+    {
+        static const bool on = [] { const char *e = std::getenv("SOR_MOUSE_BOSS"); return !(e && *e == '0'); }();
+        // 31/12/2026, the author against the elephant (area 117, type 0x1A): the same again. free_move picks the camera of the
+        // fight by Camera_ctrl +0xF (table 0x49FF50): 0x15 move_type1b, 0x16 and 0x19 move_type07 itself, 0x17 move_type1d,
+        // 0x18 move_type1e, 0x1A move_type1f, all with the same yaw and pitch words. Only 0x15 leaves an enemy locked to
+        // move_type08; for the others see agganciato() in cameraDiretta.
+        if (on && tipo > kBossType && tipo <= 0x1A)
+            return true;
+        if (!on || tipo != kBossType)
+            return false;
+        const auto word = [](uint32_t a) { uint32_t v = 0; std::memcpy(&v, g_rdram + a, 4); return v; };
+        const uint32_t node = word(SA(0x4E69E0u)), p = node >= 0x100000u && node < 0x2000000u - 8u ? word(node + 4) : 0;
+        return p >= 0x100000u && p < 0x1FF8000u && word(p + 0x6D8) == 0;
+    }
+    // CONTROLS > CAMERA (29/12/2026, the author: «metti la visuale libera anche per il pad ... libera di default, rifatta,
+    // originale con le correzioni dei tasti»), SOR_CAMERA_MODE:
+    //   free (default)  the places' own cameras left out with the mouse and with the controller; the right stick (and the
+    //                   camera keys) turns the same angles the mouse turns, and the view stays where he leaves it.
+    //   mixed           as free with the mouse in his hands, the game's own cameras with the controller.
+    //   original        the game's own cameras with both; a held direction does not turn over there (SOR_MOUSE_RAIL).
+    // Films, events, aiming, lock and first person are the game's own in all three.
+    enum { CAM_FREE, CAM_MIXED, CAM_ORIGINAL };
+    int g_mode = CAM_FREE;
+    const uint32_t kGameInvert = SA(0x55140Du); // the game's own OPTIONS: bit 0 = camera left/right turned over, bit 1 = up/down
+    std::atomic<float> g_padX{0.0f}, g_padY{0.0f}; // free: the right stick, -1..1 (right, down), taken away from the game
+    float g_padVx = 0.0f, g_padVy = 0.0f;       // the same, eased
+    std::chrono::steady_clock::time_point g_padLast{};
+    float g_wallOff = 0.0f;      // the offset with its fraction, while the game's own word still agrees with it
+    bool g_wasWall = false;      // the wall camera was on at the last frame
+    int g_mouseTurn = 0;         // normal camera: how much the mouse turned the yaw in this frame
     PS2Runtime::RecompiledFunction g_nextMove = nullptr; // the game's classCAMERA_CTRL::move (or the free camera's hook)
     std::atomic<long long> g_directFino{0};    // ms: until then the mouse turns the camera directly, not via the stick
     // game thread
+    const bool g_testMouse = std::getenv("SOR_MOUSE_TEST") != nullptr; // the test remote holds the keys, the mouse camera runs all the same
     bool g_hold = false;                        // the player's angles are written every frame
     float g_holdYaw = 0, g_holdPitch = 0;       // game units
     long long g_lastMoveMs = 0;
@@ -142,12 +229,16 @@ namespace
     // main thread
     bool g_ready = false, g_captured = false, g_focusWas = true, g_minimizedWas = false, g_startCapture = false;
     int g_skip = 0;
+    bool g_rawWanted = false;
 
     // shared, under g_lock
     std::mutex g_lock;
     float g_stickX = 0, g_stickY = 0; // pixels for the right stick
     float g_camX = 0, g_camY = 0;     // pixels for the free camera
     std::atomic<bool> g_freeCam{false};
+    std::atomic<bool> g_raw{false};      // the movement comes from pc/sor_mouse_raw.cpp
+    std::atomic<bool> g_mouseLeads{true}; // the last to move was the mouse (true) or the controller (false)
+    std::atomic<bool> g_taken{false};    // g_captured, for the game thread
 
     // game thread
     float g_sx = 0, g_sy = 0; // smoothed stick fraction, -1..1
@@ -189,6 +280,10 @@ namespace
 
     void leggiImpostazioni()
     {
+        const char *mode = std::getenv("SOR_CAMERA_MODE"), *places = std::getenv("SOR_MOUSE_PLACES");
+        g_mode = mode && !std::strcmp(mode, "original") ? CAM_ORIGINAL : mode && !std::strcmp(mode, "mixed") ? CAM_MIXED : CAM_FREE;
+        if (places && *places == '1')
+            g_mode = CAM_ORIGINAL;
         const char *on = std::getenv("SOR_MOUSE_LOOK");
         g_on = on && on[0] == '1';
         g_speed = static_cast<int>(leggiNumero("SOR_MOUSE_SPEED", 5.0f, 1.0f, 10.0f) + 0.5f);
@@ -205,10 +300,29 @@ namespace
         g_unitsPerPx = g_degPerPx * 4096.0f / 360.0f;
     }
 
+    // Under g_lock: what the raw mouse did since the last call, added to what waits for the camera.
+    void aggiungiRaw()
+    {
+        // Drain even after a failed handoff: the last raw packets still count.
+        float x, y;
+        sorRawMouseTake(x, y);
+        if (x == 0.0f && y == 0.0f)
+            return;
+        g_mouseLeads.store(true);
+        float &ax = g_freeCam.load() ? g_camX : g_stickX;
+        float &ay = g_freeCam.load() ? g_camY : g_stickY;
+        ax = std::max(-4000.0f, std::min(4000.0f, ax + x));
+        ay = std::max(-4000.0f, std::min(4000.0f, ay + y));
+    }
+
     void cattura()
     {
         DisableCursor();
+        static const bool rawOn = [] { const char *e = std::getenv("SOR_MOUSE_RAW"); return !(e && *e == '0'); }();
+        g_raw.store(false); // from the end of the skipped turns on (turnoMouse)
+        g_rawWanted = rawOn;
         g_captured = true;
+        g_taken.store(true);
         g_skip = 2; // the first movement after taking the pointer is not counted
         std::printf("[sor] mouse: captured (Alt%s frees it)%s\n", sorTastoDiUnAzione(KEY_ESCAPE) ? "" : " or Esc",
                     sorTastiMouseUsati() ? "; the click that took it is not passed to the game" : "");
@@ -219,6 +333,9 @@ namespace
     {
         EnableCursor();
         g_captured = false;
+        g_taken.store(false);
+        g_raw.store(false);
+        sorRawMouseStop();
         {
             std::lock_guard<std::mutex> l(g_lock);
             g_stickX = g_stickY = g_camX = g_camY = 0;
@@ -258,12 +375,28 @@ namespace
         const Vector2 d = GetMouseDelta();
         if (g_skip > 0)
         {
-            --g_skip;
+            if (--g_skip == 0 && g_rawWanted)
+            {
+                g_raw.store(sorRawMouseStart());
+                static bool told = false;
+                if (g_raw.load() && !told)
+                {
+                    told = true;
+                    std::printf("[sor] mouse: every movement read as it arrives (raw input, own thread)\n");
+                    std::fflush(stdout);
+                }
+            }
             return;
         }
         if (!(std::isfinite(d.x) && std::isfinite(d.y)) || (d.x == 0.0f && d.y == 0.0f))
             return;
         std::lock_guard<std::mutex> l(g_lock);
+        if (g_raw.load())
+        {
+            if (sorRawMouseOwnsInput()) return; // a second report, not a GLFW takeover
+            g_raw.store(sorRawMouseStart());
+        }
+        g_mouseLeads.store(true);
         float &ax = g_freeCam.load() ? g_camX : g_stickX;
         float &ay = g_freeCam.load() ? g_camY : g_stickY;
         ax = std::max(-4000.0f, std::min(4000.0f, ax + d.x));
@@ -389,6 +522,7 @@ namespace
         std::memcpy(&v, g_rdram + (a & PS2_RAM_MASK), 2);
         return v;
     }
+    void wr32(uint32_t a, uint32_t v) { std::memcpy(g_rdram + (a & PS2_RAM_MASK), &v, 4); }
     void wr16(uint32_t a, uint16_t v) { std::memcpy(g_rdram + (a & PS2_RAM_MASK), &v, 2); }
     float rdF(uint32_t a)
     {
@@ -428,6 +562,29 @@ namespace
         sx = x / w;
         sy = y / w;
         return std::isfinite(sx) && std::isfinite(sy);
+    }
+
+    // A world point on the picture: tx, ty = its way from the middle (tangents: right, down), nx, ny = the same as a part of
+    // the half picture (1 = the edge). The matrix puts the middle at 2048, 2048 and the edges 256 and 112 away, wide
+    // screens and FIELD OF VIEW already in it (measured 1/1/2027 in 21:9: 2.37). false = behind the camera.
+    bool sulloSchermo(V3 q, float &tx, float &ty, float &nx, float &ny)
+    {
+        float m[16];
+        std::memcpy(m, g_rdram + (kWorldScreen & PS2_RAM_MASK), sizeof(m));
+        const float w = m[3] * q.x + m[7] * q.y + m[11] * q.z + m[15];
+        if (!std::isfinite(w) || w < 1.0f || !proietta(q, nx, ny))
+            return false;
+        const auto len = [&](int row) {
+            const float a = m[row] - 2048.0f * m[3], b = m[4 + row] - 2048.0f * m[7], c = m[8 + row] - 2048.0f * m[11];
+            return std::max(1.0f, std::sqrt(a * a + b * b + c * c));
+        };
+        nx -= 2048.0f;
+        ny -= 2048.0f;
+        tx = nx / len(0);
+        ty = ny / len(1);
+        nx /= 256.0f;
+        ny /= 112.0f;
+        return true;
     }
 
     // Once: which way a bigger yaw / pitch moves the picture (the look point projected with the game's own matrix).
@@ -472,6 +629,126 @@ namespace
         std::fflush(stdout);
     }
 
+    // free: the right stick since the last frame, as mouse pixels (right, down). All the way = 130 degrees a second to the
+    // side, 75 up and down; a little push is slow (the mouse's speed and MOUSE Y do not count here).
+    void levetta(float &dx, float &dy)
+    {
+        const auto now = std::chrono::steady_clock::now();
+        const float dt = std::chrono::duration<float>(now - g_padLast).count();
+        g_padLast = now;
+        float x = g_padX.load(), y = g_padY.load();
+        const uint8_t turned = rd8(kGameInvert);
+        if (turned & 1) x = -x;
+        if (turned & 2) y = -y;
+        const float mag = std::min(1.0f, std::sqrt(x * x + y * y)), dead = 0.18f;
+        float k = 0.0f;
+        if (mag > dead)
+        {
+            const float m = (mag - dead) / (1.0f - dead);
+            k = m * (0.35f + 0.65f * m) / mag;
+        }
+        if (dt > 0.1f)
+        {
+            g_padVx = g_padVy = 0.0f;
+            return;
+        }
+        const float ease = std::min(1.0f, dt / 0.05f);
+        g_padVx += (x * k - g_padVx) * ease;
+        g_padVy += (y * k - g_padVy) * ease;
+        if (k == 0.0f && std::fabs(g_padVx) < 0.01f && std::fabs(g_padVy) < 0.01f)
+            g_padVx = g_padVy = 0.0f;
+        dx += g_padVx * 130.0f * dt / g_degPerPx;
+        dy += g_padVy * 75.0f * dt / g_degPerPx * (g_invert ? -1.0f : 1.0f); // MOUSE Y is put back below
+    }
+
+    void chariotMove(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
+    {
+        const uint32_t zoom = rd32(kCamCtrl + 0x184), table = kChariotPitch + 2u * zoom;
+        if (ctx->pc != kMoveChariot || !g_car || GPR_U32(ctx, 4) != kCamCtrl || zoom > 3u || !sulCarro(kChariotType))
+            return g_nextChariot(rdram, ctx, rt);
+        const uint32_t bits = rd32(kCamCtrl + 0xE0);
+        const uint16_t x = rd16(kCamCtrl + 0xF4), y = rd16(kCamCtrl + 0xF6), pitch = rd16(table);
+        const float a = g_carYaw * 6.2831853f / 4096.0f;
+        wr32(kCamCtrl + 0xE0, bits | 0x1000u);
+        wr16(kCamCtrl + 0xF4, static_cast<uint16_t>(static_cast<int16_t>(std::lround(-std::sin(a) * 16000.0f))));
+        wr16(kCamCtrl + 0xF6, static_cast<uint16_t>(static_cast<int16_t>(std::lround(-std::cos(a) * 16000.0f))));
+        wr16(table, static_cast<uint16_t>(static_cast<int16_t>(angolo(pitch) + std::lround(g_carPitch))));
+        wr16(kChariotYaw, static_cast<uint16_t>(rd16(kChariotYaw) + std::lround(g_carTurn))); // at once, not eased
+        g_nextChariot(rdram, ctx, rt);
+        wr32(kCamCtrl + 0xE0, bits);
+        wr16(kCamCtrl + 0xF4, x);
+        wr16(kCamCtrl + 0xF6, y);
+        wr16(table, pitch);
+        // Steering (31/12/2026, the author: «la sterzata non disattiva mai in base a dove guardo»). The way of the left stick
+        // is taken from the camera's yaw minus +0xDA (Pl_analog_data_get), and control_dir_set (0x29B2E0) steers only when
+        // it is within 45 degrees of the chariot's left or right. So +0xDA = how far the view is from straight behind.
+        wr16(kCamCtrl + 0xDA, static_cast<uint16_t>(static_cast<int16_t>(angolo(static_cast<uint16_t>((rd16(kYaw) - rd16(kCamCtrl + 0x170) - 0x800) & 0xFFF)))));
+        g_carSteer = true;
+    }
+
+    void normalMove(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
+    {
+        static const bool jerk = [] { const char *e = std::getenv("SOR_LOCK_JERK"); return e && *e == '1'; }();
+        const uint32_t player = GPR_U32(ctx, 5); // +0x20, bits 0x44000000: R1 held, as the function itself tests
+        const bool aiming = !jerk && g_held && player >= 0x100000u && player < 0x1FF8000u && (rd32(player + 0x20) & 0x44000000u) && !rd32(player + 0x6D8);
+        if (ctx->pc != kMoveNormal || !(g_onEnemy || aiming) || GPR_U32(ctx, 4) != kCamCtrl)
+            return g_nextNormal(rdram, ctx, rt);
+        const uint32_t bits = rd32(kCamCtrl + 0xE0);
+        const uint16_t facing = rd16(kCamCtrl + 0x170);
+        if (g_onEnemy)
+            wr32(kCamCtrl + 0xE0, bits & ~0xF000u);
+        wr16(kCamCtrl + 0x170, static_cast<uint16_t>((rd16(kYaw) + 0x800) & 0xFFF));
+        g_nextNormal(rdram, ctx, rt);
+        wr32(kCamCtrl + 0xE0, bits);
+        wr16(kCamCtrl + 0x170, facing);
+    }
+
+    // The camera's turn towards the locked enemy in this frame, off = what is left (1/1/2027, the author: «leggermente
+    // rallentato e un po' piu' morbido ... ma che sia comunque abbastanza veloce»). A spring without bounce: it starts from
+    // rest, speeds up and slows down at the end. Softer in the first second on an enemy, then firmer, to keep up with him.
+    // camera-test.txt in the game's folder: one number, percent of this speed, read again every two seconds (only for trying).
+    float lockTurn(float off, uint32_t enemy)
+    {
+        static std::chrono::steady_clock::time_point last{}, testAt{};
+        static uint32_t who = 0;
+        static float speed = 0.0f, age = 0.0f, percent = 100.0f;
+        if (!enemy)
+        {
+            who = 0;
+            speed = 0.0f;
+            return 0.0f;
+        }
+        const auto now = std::chrono::steady_clock::now();
+        const float dt = who ? std::clamp(std::chrono::duration<float>(now - last).count(), 0.004f, 0.05f) : 1.0f / 60.0f;
+        last = now;
+        if (enemy != who)
+        {
+            who = enemy;
+            age = 0.0f;
+        }
+        age += dt;
+        if (now >= testAt)
+        {
+            testAt = now + std::chrono::seconds(2);
+            percent = 100.0f;
+            if (FILE *f = std::fopen("camera-test.txt", "r"))
+            {
+                float v;
+                if (std::fscanf(f, "%f", &v) == 1 && std::isfinite(v))
+                    percent = std::clamp(v, 20.0f, 400.0f);
+                std::fclose(f);
+            }
+        }
+        const float w = (9.0f + 7.0f * std::clamp(age - 0.5f, 0.0f, 1.0f)) * percent / 100.0f;
+        const float top = 3400.0f * percent / 100.0f; // about 300 degrees a second
+        // critically damped, the exact step (stable at any frame rate)
+        const float e = std::exp(-w * dt), c = (speed - w * off) * dt;
+        const float turn = off - (off - c) * e;
+        speed = (speed - w * c) * e;
+        speed = std::clamp(speed, -top, top);
+        return std::clamp(turn, -top * dt, top * dt);
+    }
+
     // Before classCAMERA_CTRL::move, once per frame (game thread).
     void cameraDiretta()
     {
@@ -480,8 +757,25 @@ namespace
         g_lastMoveMs = ora;
         const uint32_t dove = (static_cast<uint32_t>(rd16(kArea)) << 16) | rd16(kScene);
         if (pausa || dove != g_lastWhere)
-            g_hold = false; // a film, an event, loading, another area: the game's camera starts again
+        {
+            g_hold = false;
+            std::lock_guard<std::mutex> l(g_lock);
+            if (!g_freeCam.load())
+            {
+                float x, y;
+                sorRawMouseTake(x, y);
+                g_stickX = g_stickY = g_sx = g_sy = 0;
+            }
+        }
         g_lastWhere = dove;
+        g_mouseTurn = 0;
+        g_onEnemy = g_held = false;
+        if (!g_testMouse && !g_taken.load() && g_mode != CAM_FREE)
+        {
+            g_hold = false;
+            g_directFino.store(0);
+            return;
+        }
         if (g_freeCam.load() || (rd32(kStopFlg0) & kCamCtrlStop))
         {   // the free camera has the mouse; or a menu: the game's camera stands still, the mouse as before
             g_directFino.store(0);
@@ -490,29 +784,188 @@ namespace
         const uint8_t tipo = rd8(kCamCtrl + 0x180);
         const bool centra = static_cast<int16_t>(rd16(kCamCtrl + 0xE8)) > 0;
         const bool crouch = tipo == kCrouchType;
-        if ((tipo != kNormalType && !crouch) || centra || rd32(kCamCtrl + 0x8) != kCamera)
+        static const bool wallOn = [] { const char *e = std::getenv("SOR_MOUSE_WALL"); return !(e && *e == '0'); }();
+        const bool wall = (wallOn && alMuro(tipo)) || sullaScala(tipo);
+        const bool boss = delBoss(tipo);
+        g_car = false;
+        g_carTurn = 0.0f;
+        if (g_carSteer)
+        {
+            g_carSteer = false;
+            wr16(kCamCtrl + 0xDA, 0);
+        }
+        if (sulCarro(tipo) && !centra)
+        {
+            g_hold = false;
+            g_wasWall = false;
+            g_directFino.store(ora + 250);
+            float dx, dy;
+            {
+                std::lock_guard<std::mutex> l(g_lock);
+                aggiungiRaw();
+                dx = g_stickX;
+                dy = g_stickY;
+                g_stickX = g_stickY = 0;
+            }
+            if (g_mode == CAM_FREE)
+                levetta(dx, dy);
+            else if (!g_mouseLeads.load() || rd16(kCamCtrl + 0xEC) || rd16(kCamCtrl + 0xEE))
+                return; // the controller: the game's own
+            if (g_testMouse)
+            {
+                static const bool scripted = std::getenv("SOR_MOUSE_SCRIPT") != nullptr;
+                static unsigned last = 0;
+                FILE *f = scripted && sorTelecomandoAcceso() ? std::fopen("pulse.txt", "r") : nullptr;
+                unsigned id;
+                int x, y;
+                if (f && std::fscanf(f, "%u %d %d", &id, &x, &y) == 3 && id != last)
+                    last = id, dx = static_cast<float>(x), dy = static_cast<float>(y);
+                if (f)
+                    std::fclose(f);
+            }
+            g_carTurn = g_yawSign * dx * g_unitsPerPx;
+            g_carYaw = std::fmod(g_carYaw + g_carTurn, 4096.0f);
+            const int own = angolo(rd16(kChariotPitch + 2u * (rd32(kCamCtrl + 0x184) & 3u)));
+            g_carPitch += g_pitchSign * (-dy) * g_unitsPerPx * (g_invert ? -1.0f : 1.0f);
+            g_carPitch = std::clamp(g_carPitch, static_cast<float>(std::min(0, -0x280 - own)), static_cast<float>(std::max(0, -0x10 - own)));
+            g_car = true;
+            return;
+        }
+        g_carYaw = g_carPitch = 0.0f; // the start, the end, the centre button: behind the chariot
+        const bool leftWall = g_wasWall && !wall;
+        g_wasWall = wall;
+        if (leftWall && g_hold) // away from the wall: on from the view he has now
+            g_holdYaw = static_cast<float>(rd16(kYaw) & 0xFFF);
+        if ((tipo != kNormalType && !crouch && !wall && !boss) || centra || rd32(kCamCtrl + 0x8) != kCamera)
         {
             g_hold = false;
             g_directFino.store(0);
-            if (tipo != kNormalType && !crouch)
+            if (tipo != kNormalType && !crouch && !wall && !boss)
                 diciTipo(tipo);
             return;
         }
+        // 29/12/2026, the author's ledge in the house of Pansa (area 020): «dove si inverte nei comandi perche' c'e' la
+        // telecamera fissa». In a place with its own camera (Camera_ctrl +0x100 = its number, -1 = none) the game puts its
+        // yaw over ours at every frame, and move's yaw change (+0xD2, end minus start) looked like a new cut each time: the
+        // direction kept across a cut (+0xDA) was set again whenever he moved and cleared whenever he stood, so with one key
+        // held he went one way and back for ever. There the mouse no longer writes the angles. SOR_MOUSE_RAIL=0: as before.
+        static const bool railOn = [] { const char *e = std::getenv("SOR_MOUSE_RAIL"); return !(e && *e == '0'); }();
+        static bool rail = false;
+        // 29/12/2026 evening: from a new game the first place (area 070) has no camera data (+0x0 = 0) and +0x100 is still 0,
+        // never set to -1: it was taken for camera number 0 and the mouse went back to the stick there. No data = no camera
+        // of the place; and where those are left out (FREE, MIXED with the mouse) there is nothing to give way to.
+        const bool leftOut = g_mode == CAM_FREE || (g_mode == CAM_MIXED && g_mouseLeads.load());
+        if (leftOut || !rd32(kCamCtrl) || static_cast<int32_t>(rd32(kCamCtrl + 0x100)) < 0)
+            rail = false;
+        else if (railOn && !rail && g_hold && std::abs(static_cast<int16_t>(rd16(kCamCtrl + 0xD2))) > 4)
+        {
+            rail = true;
+            static int told = 0;
+            if (told++ < 20)
+            {
+                std::printf("[sor] mouse camera: area %03x, the place's own camera %d, the mouse leaves it alone\n", rd16(kArea),
+                            static_cast<int32_t>(rd32(kCamCtrl + 0x100)));
+                std::fflush(stdout);
+            }
+        }
+        if (rail)
+        {
+            g_hold = false;
+            g_directFino.store(0);
+            return;
+        }
         g_directFino.store(ora + 250);
+        // 1/1/2027, the author: with the controller, while an enemy is locked the camera stays on him, and when the right stick
+        // passes to another it turns to that one; let go, it is free again. The game alone turns it only when he is more than
+        // about 35 degrees off, and only by an eighth of the rest. Here it aims at the enemy himself, like a spring (lockTurn),
+        // and the stick, which changes enemy, does not move it. SOR_LOCK_CAMERA=0: as before,
+        // 2: with the mouse and the keys too (for the tests).
+        static const int lockCam = [] { const char *e = std::getenv("SOR_LOCK_CAMERA"); return e && *e ? std::atoi(e) : 1; }();
+        const uint32_t enemy = lockCam && g_mode != CAM_ORIGINAL && !crouch && !wall && (lockCam == 2 || !g_mouseLeads.load()) ? agganciato() : 0;
+        const bool onEnemy = enemy >= 0x100000u && enemy < 0x1FF8000u;
+        g_onEnemy = onEnemy;
+        if (!onEnemy)
+            lockTurn(0.0f, 0);
         // the controller's right stick or the camera keys moved in the last frame: the game's camera as always
-        if (rd16(kCamCtrl + 0xEC) != 0 || rd16(kCamCtrl + 0xEE) != 0)
+        if (onEnemy)
+            ;
+        else if (rd16(kCamCtrl + 0xEC) != 0 || rd16(kCamCtrl + 0xEE) != 0)
             g_hold = false;
         float dx, dy;
         {
             std::lock_guard<std::mutex> l(g_lock);
+            aggiungiRaw();
             dx = g_stickX;
             dy = g_stickY;
             g_stickX = g_stickY = 0;
         }
+        if (g_mode == CAM_FREE)
+            levetta(dx, dy);
+        else if (!g_mouseLeads.load())
+            g_hold = false;
+        if (g_testMouse)
+        {
+            if (!g_hold) dx = 2.0f;
+            // Test remote only: one X/Y pulse per numbered command, then hands off.
+            static const bool scripted = std::getenv("SOR_MOUSE_SCRIPT") != nullptr;
+            static unsigned last = 0;
+            if (scripted && sorTelecomandoAcceso())
+                if (FILE *f = std::fopen("pulse.txt", "r"))
+                {
+                    unsigned id;
+                    int x, y;
+                    if (std::fscanf(f, "%u %d %d", &id, &x, &y) == 3 && id != last)
+                    {
+                        last = id;
+                        dx = static_cast<float>(std::clamp(x, -4000, 4000));
+                        dy = static_cast<float>(std::clamp(y, -4000, 4000));
+                        std::printf("[sor] mouse camera: pulse %u %d %d area %03x type %02x\n", id, x, y, rd16(kArea), tipo);
+                        std::fflush(stdout);
+                    }
+                    std::fclose(f);
+                }
+        }
+        // 30/12/2026, two players (issue 9, YouTube): with an enemy locked the camera did not stay on him. There move_type07
+        // turns the yaw by itself to keep him in front, and the hold put the old yaw back at every frame. While he is locked
+        // the hold starts from the yaw the game left; the mouse and the stick still add to it. SOR_MOUSE_LOCK=0: as before.
+        static const bool lockOn = [] { const char *e = std::getenv("SOR_MOUSE_LOCK"); return !(e && *e == '0'); }();
+        if (onEnemy)
+        {
+            if (!g_hold)
+            {
+                g_holdYaw = static_cast<float>(rd16(kYaw) & 0xFFF);
+                g_holdPitch = static_cast<float>(angolo(rd16(kPitch)));
+                g_hold = true;
+            }
+            dx = dy = 0.0f;
+            const uint32_t node = rd32(SA(0x4E69E0u)), p = rd32(node + 4);
+            const float ex = rdF(enemy + 0x90) - rdF(p + 0x90), ez = rdF(enemy + 0x98) - rdF(p + 0x98);
+            if (ex * ex + ez * ez > 60.0f * 60.0f) // on top of him the way to him means nothing
+            {   // ahead of the camera = its yaw + half a turn; a way (x, z) in the game's angles = atan2(x, z)
+                const float to = std::atan2(ex, ez) * (2048.0f / 3.14159265f) + 2048.0f;
+                float off = std::fmod(to - g_holdYaw, 4096.0f);
+                off = off > 2048.0f ? off - 4096.0f : off < -2048.0f ? off + 4096.0f : off;
+                g_holdYaw = std::fmod(g_holdYaw + lockTurn(off, enemy) + 4096.0f, 4096.0f);
+            }
+            // who is high up or far down (towers, birds): the view goes up or down softly, only as much as it takes to keep
+            // him inside the middle 60% of the picture; +0x6F0 = the point of him that is locked
+            float tx, ty, nx, ny;
+            if (sulloSchermo({rdF(p + 0x6F0), rdF(p + 0x6F4), rdF(p + 0x6F8)}, tx, ty, nx, ny) && std::fabs(ny) > 0.6f)
+            {
+                const float over = (std::atan(ty) - std::atan(ty * 0.6f / std::fabs(ny))) * (2048.0f / 3.14159265f);
+                const int base = rd8(kCamCtrl + 0x183) == 1 ? -0x32 : -0x8C;
+                const float step = std::clamp(-g_pitchSign * over * 0.08f, -12.0f, 12.0f);
+                g_holdPitch = std::clamp(g_holdPitch + step, std::min(g_holdPitch, base - 640.0f), std::max(g_holdPitch, base + 340.0f));
+            }
+        }
+        else if (lockOn && g_hold && !crouch && !wall && agganciato() &&
+            (static_cast<int>(std::lround(g_holdYaw)) & 0xFFF) != (rd16(kYaw) & 0xFFF))
+            g_holdYaw = static_cast<float>(rd16(kYaw) & 0xFFF);
         g_sx = g_sy = 0.0f;
         // the stick's own range for the pitch (see the top of the file)
         const int base = rd8(kCamCtrl + 0x183) == 1 ? -0x32 : -0x8C;
-        const float lo = static_cast<float>(crouch ? -0x280 : base - 0x280), hi = static_cast<float>(crouch ? 0x154 : base + 0x154);
+        const bool level = tipo == 0x18 || tipo == 0x1A; // these two start from 0
+        const float lo = static_cast<float>(crouch || wall || level ? -0x280 : base - 0x280), hi = static_cast<float>(crouch || wall || level ? 0x154 : base + 0x154);
         if (dx != 0.0f || dy != 0.0f)
         {
             if (!g_hold)
@@ -531,10 +984,23 @@ namespace
                     std::fflush(stdout);
                 }
             }
-            g_holdYaw += g_yawSign * dx * g_unitsPerPx;
-            g_holdYaw = std::fmod(g_holdYaw, 4096.0f);
-            if (g_holdYaw < 0.0f)
-                g_holdYaw += 4096.0f;
+            if (wall)
+            {
+                const int own = static_cast<int16_t>(rd16(kCamCtrl + 0xFE));
+                if (std::lround(g_wallOff) != own)
+                    g_wallOff = static_cast<float>(own);
+                g_wallOff = std::clamp(g_wallOff + g_yawSign * dx * g_unitsPerPx, -768.0f, 768.0f);
+                wr16(kCamCtrl + 0xFE, static_cast<uint16_t>(static_cast<int16_t>(std::lround(g_wallOff))));
+            }
+            else
+            {
+                const long was = std::lround(g_holdYaw);
+                g_holdYaw += g_yawSign * dx * g_unitsPerPx;
+                g_mouseTurn = static_cast<int>(std::lround(g_holdYaw) - was);
+                g_holdYaw = std::fmod(g_holdYaw, 4096.0f);
+                if (g_holdYaw < 0.0f)
+                    g_holdYaw += 4096.0f;
+            }
             const float prima = g_holdPitch;
             float p = prima + g_pitchSign * (-dy) * g_unitsPerPx * (g_invert ? -1.0f : 1.0f);
             // inside the range; a pitch the game had already put outside it may only come back
@@ -544,8 +1010,12 @@ namespace
         }
         if (!g_hold)
             return;
-        wr16(kYaw, static_cast<uint16_t>(std::lround(g_holdYaw) & 0xFFF));
+        g_held = true;
+        if (!wall)
+            wr16(kYaw, static_cast<uint16_t>(std::lround(g_holdYaw) & 0xFFF));
         wr16(kPitch, static_cast<uint16_t>(static_cast<int16_t>(std::lround(g_holdPitch))));
+        if (wall)
+            wr16(kCamCtrl + 0xFC, static_cast<uint16_t>(static_cast<int16_t>(std::lround(g_holdPitch))));
         if (crouch) // move_type16 pulls the pitch towards its own target: the target is the player's pitch too
         {   // and its yaw lives in +0xFE (read from mDir_y only on its first frame, written back to mDir_y at its end)
             wr16(kCamCtrl + 0xFC, static_cast<uint16_t>(static_cast<int16_t>(std::lround(g_holdPitch))));
@@ -553,13 +1023,138 @@ namespace
         }
     }
 
+    // 28/12/2026, only reads: the author's corner loop (Octavianus flat against a wall goes left, right, left with the same
+    // key held) and W pointing down the screen after a camera change. One line each time the way he is sent turns by more
+    // than 67 degrees while the stick or the keys have not moved. «camera» = the camera turned it, «turned back» = he
+    // walks the opposite way with the camera still. stick 0..10 +0x6B0, its raw angle +0x6B8, the way in the world +0x6BC,
+    // his facing +0xB2, the wall behind +0x7B0; Camera.mDir_y +0x22, the game's own hold across cuts Camera_ctrl +0xDA.
+    void diciDirezione()
+    {
+        static uint32_t was = 0;
+        static float rawWas = 0, px = 0, pz = 0, vx = 0, vz = 0;
+        static uint16_t wayWas = 0, camWas = 0;
+        static int lines = 0;
+        const uint32_t node = rd32(SA(0x4E69E0u)), p = node >= 0x100000u && node < 0x2000000u ? rd32(node + 4) : 0;
+        if (p < 0x100000u || p >= 0x1FF8000u || lines >= 300)
+            return void(was = 0);
+        const float mag = rdF(p + 0x6B0), raw = rdF(p + 0x6B8), x = rdF(p + 0x90), z = rdF(p + 0x98);
+        const uint16_t way = rd16(p + 0x6BC) & 0xFFFu, cam = rd16(kCamera + 0x22) & 0xFFFu;
+        const auto apart = [](int a, int b) { const int d = std::abs(a - b) & 0xFFF; return d > 0x800 ? 0x1000 - d : d; };
+        const float dx = x - px, dz = z - pz;
+        const bool held = was == p && mag > 2.0f && std::fabs(raw - rawWas) < 0.2f;
+        const bool moved = dx * dx + dz * dz > 0.25f && dx * dx + dz * dz < 10000.0f;
+        const char *what = nullptr;
+        if (held && apart(way, wayWas) > 0x300)
+            what = "camera";
+        else if (held && moved && dx * vx + dz * vz < -0.5f * std::sqrt((dx * dx + dz * dz) * (vx * vx + vz * vz)))
+            what = "turned back";
+        if (what)
+        {
+            ++lines;
+            std::printf("[sor] direction: %s, same stick: way %03X->%03X, camera %03X->%03X hold %d type %02X, facing %03X wall %03X, "
+                        "stick %.1f raw %.2f, at %.0f %.0f, state %08X %08X, mouse %d, area %03x\n",
+                        what, wayWas, way, camWas, cam, static_cast<int16_t>(rd16(kCamCtrl + 0xDA)), rd8(kCamCtrl + 0x180),
+                        rd16(p + 0xB2) & 0xFFFu, rd16(p + 0x7B0) & 0xFFFu, mag, raw, x, z, rd32(p + 0x20), rd32(p + 0x7EC),
+                        g_hold ? 1 : 0, rd16(kArea));
+            std::fflush(stdout);
+        }
+        if (!held)
+            vx = vz = 0;
+        if (moved)
+            vx = dx, vz = dz;
+        was = p, rawWas = raw, wayWas = way, camWas = cam, px = x, pz = z;
+    }
+
     void cameraMove(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
     {
-        if (ctx->pc == kCtrlMove && GPR_U32(ctx, 4) == kCamCtrl && !sorTelecomandoAcceso())
+        if (ctx->pc == kCtrlMove && GPR_U32(ctx, 4) == kCamCtrl)
+            diciDirezione();
+        if (ctx->pc == kCtrlMove && GPR_U32(ctx, 4) == kCamCtrl && (g_testMouse || !sorTelecomandoAcceso()))
+        {
             cameraDiretta();
+            // 29/12/2026, the author: the camera always behind him with the mouse, everywhere («rimuovere totalmente la
+            // telecamera fissa del gioco e lasciarla sempre dietro al personaggio»). move looks for a camera of the place
+            // only when Camera_ctrl +0x0 (the area's camera data) is there; without it, it goes straight to free_move, the
+            // camera behind him with the game's own care for walls. So the word is hidden for this one call. Films and
+            // events do not come through here. With the controller: see g_mode.
+            const uint32_t data = rd32(kCamCtrl);
+            struct WallHold {
+                uint32_t actor = 0, where = 0;
+                float raw = 0;
+                int reference = 0;
+                long long last = 0;
+                uint16_t written = 0;
+            };
+            static WallHold wall;
+            const bool mouse = data && !g_freeCam.load() && (g_mode == CAM_FREE || (g_mode == CAM_MIXED && g_mouseLeads.load() && (g_taken.load() || g_testMouse)));
+            const auto now = adessoMs();
+            const auto release = [&]() {
+                if (wall.actor && wall.where == g_lastWhere && rd16(kCamCtrl + 0xDA) == wall.written)
+                    wr16(kCamCtrl + 0xDA, 0);
+                wall = {};
+            };
+            if (wall.actor && (!mouse || wall.where != g_lastWhere || now - wall.last >= 250))
+                release();
+            if (mouse)
+            {
+                if (static_cast<int32_t>(rd32(kCamCtrl + 0x100)) >= 0)
+                {   // one was on: closed as move itself closes it (0x26A810)
+                    wr32(kCamCtrl + 0x100, 0xFFFFFFFFu);
+                    wr32(kCamCtrl + 0x108, 0xFFFFFFFFu);
+                    for (uint32_t o : {0x10Cu, 0x110u, 0x114u, 0x128u})
+                        wr32(kCamCtrl + o, 0);
+                }
+                static bool told = false;
+                if (!told)
+                {
+                    told = true;
+                    std::printf("[sor] mouse camera: always behind him, the places' own cameras left out\n");
+                    std::fflush(stdout);
+                }
+                struct RestorePlace
+                {
+                    uint32_t saved;
+                    ~RestorePlace() { if (!rd32(kCamCtrl)) wr32(kCamCtrl, saved); }
+                } restore{data};
+                wr32(kCamCtrl, 0);
+                // Pl_analog_data_get uses yaw minus +DA. The game's cut correction arrives one
+                // input late and decays even with a key down. Keep the pre-cut reference only
+                // for the continuous command crossing the wall camera boundary.
+                const uint32_t node = rd32(SA(0x4E69E0u));
+                const uint32_t p = node >= 0x100000u && node < 0x1FFFFF8u ? rd32(node + 4) : 0;
+                const bool valid = p >= 0x100000u && p < 0x1FF8000u;
+                const bool moving = valid && rdF(p + 0x6B0) > 2.0f;
+                const float raw = moving ? rdF(p + 0x6B8) : 0;
+                const int before = rd8(kCamCtrl + 0x180);
+                if (wall.actor && (wall.actor != p || !moving || std::fabs(raw - wall.raw) >= 0.5f)) // a stick is never as still as a key
+                    release();
+                // off the wall with the key still down: he follows the mouse as everywhere else
+                if (wall.actor && before == kNormalType)
+                    wall.reference += g_mouseTurn;
+                const int reference = rd16(kYaw) - rd16(kCamCtrl + 0xDA);
+                g_nextMove(rdram, ctx, rt);
+                const int after = rd8(kCamCtrl + 0x180);
+                const auto flat = [](int type) { return alMuro(type); };
+                if (!wall.actor && moving && ((before == kNormalType && flat(after)) ||
+                                              (flat(before) && after == kNormalType)))
+                    wall = {p, g_lastWhere, raw, reference, now};
+                if (wall.actor && (flat(after) || after == kNormalType))
+                {
+                    wall.last = now;
+                    const int delta = ((rd16(kYaw) - wall.reference + 2048) & 4095) - 2048;
+                    wall.written = static_cast<uint16_t>(delta);
+                    wr16(kCamCtrl + 0xDA, wall.written);
+                }
+                else if (wall.actor) release();
+                return;
+            }
+        }
         g_nextMove(rdram, ctx, rt); // tail call, the caller's return address untouched
     }
 }
+
+// pc/sor_tasti.cpp (game thread): the controller moved or a button of it is down.
+void sorMousePadUsed() { g_mouseLeads.store(false); }
 
 // pc/main_sor.cpp, after loadELF: the settings and the game's memory.
 void sorMouseInstalla(PS2Runtime &rt)
@@ -569,7 +1164,9 @@ void sorMouseInstalla(PS2Runtime &rt)
     std::printf("[sor] mouse look: %s, speed %d, invert %s%s\n", g_on ? "on" : "off", g_speed, g_invert ? "on" : "off",
                 g_on ? " (click in the game window to turn the camera with the mouse; Alt gives the pointer back)" : "");
     std::fflush(stdout);
-    if (!g_on)
+    std::printf("[sor] camera: %s\n", g_mode == CAM_FREE ? "free, mouse and controller" : g_mode == CAM_MIXED ? "free with the mouse, the game's with the controller" : "the game's own");
+    std::fflush(stdout);
+    if (!g_on && g_mode != CAM_FREE)
         return; // MOUSE LOOK off: no hook, the game's camera exactly as before
     // After sorCameraInstalla (pc/main_sor.cpp): its hook on the same function, if any, is chained here.
     g_nextMove = rt.lookupFunction(kCtrlMove);
@@ -581,6 +1178,12 @@ void sorMouseInstalla(PS2Runtime &rt)
         return;
     }
     rt.registerFunction(kCtrlMove, cameraMove);
+    g_nextChariot = rt.lookupFunction(kMoveChariot);
+    if (g_nextChariot)
+        rt.registerFunction(kMoveChariot, chariotMove);
+    g_nextNormal = rt.lookupFunction(kMoveNormal);
+    if (g_nextNormal)
+        rt.registerFunction(kMoveNormal, normalMove);
 }
 
 // ps2_runtime.cpp, the window loop: once per turn, after EndDrawing.
@@ -612,6 +1215,19 @@ void sorTurnoFinestra()
     turnoTastiMouse(focused && !minimized);
 }
 
+// pc/sor_attori.cpp, the lock-on (game thread): is this point on the picture, and how far from its middle.
+bool sorFromCentre(float x, float y, float z, float &off)
+{
+    float tx, ty, nx, ny;
+    if (!g_rdram || !sulloSchermo({x, y, z}, tx, ty, nx, ny) || std::fabs(nx) > 1.03f || std::fabs(ny) > 1.06f)
+        return false;
+    off = std::sqrt(tx * tx + ty * ty);
+    return true;
+}
+
+// pc/sor_tasti.cpp (game thread): the player has an enemy locked now.
+bool sorAgganciato() { return g_rdram && agganciato() != 0; }
+
 // pc/sor_tasti.cpp (game thread, every pad read): mouse input i (0-4 buttons, 5 wheel up, 6 wheel down) counts as down.
 bool sorMouseTastoGiu(int i)
 {
@@ -625,7 +1241,23 @@ bool sorMouseTastoGiu(int i)
 // ps2_pad.cpp, PSPadBackend::readState: the mouse on the right stick (data[4] x, data[5] y; 0x80 = rest).
 void sorMouseStick(int port, uint8_t *data)
 {
-    if (!g_on || port != 0 || !data)
+    if (port != 0 || !data)
+        return;
+    // With an enemy locked the stick is the game's own: pushed left or right it passes to the next enemy on that side,
+    // and the camera keeps him in front by itself. The free camera hid it (1/1/2027). SOR_LOCK_SWITCH=0: as before.
+    static const bool switchOn = [] { const char *e = std::getenv("SOR_LOCK_SWITCH"); return !(e && *e == '0'); }();
+    if (g_mode == CAM_FREE && adessoMs() < g_directFino.load() && !(switchOn && sorAgganciato()))
+    {   // free: the stick turns the camera in cameraDiretta, the game sees it at rest
+        g_padX.store((static_cast<float>(data[4]) - 128.0f) / 127.0f);
+        g_padY.store((static_cast<float>(data[5]) - 128.0f) / 127.0f);
+        data[4] = data[5] = 0x80;
+    }
+    else
+    {
+        g_padX.store(0.0f);
+        g_padY.store(0.0f);
+    }
+    if (!g_on)
         return;
     const auto now = std::chrono::steady_clock::now();
     float dt = std::chrono::duration<float>(now - g_lastRead).count();
@@ -638,6 +1270,7 @@ void sorMouseStick(int port, uint8_t *data)
     float dx, dy;
     {
         std::lock_guard<std::mutex> l(g_lock);
+        aggiungiRaw();
         dx = g_stickX;
         dy = g_stickY;
         g_stickX = g_stickY = 0;
@@ -666,8 +1299,11 @@ void sorMouseStick(int port, uint8_t *data)
 // pc/sor_camera.cpp: the free camera is detached / attached (the mouse goes to it instead of the stick).
 void sorMouseFreeCameraOn(bool on)
 {
-    g_freeCam.store(on);
     std::lock_guard<std::mutex> l(g_lock);
+    float x, y;
+    sorRawMouseTake(x, y);
+    g_freeCam.store(on);
+    g_hold = false;
     g_stickX = g_stickY = g_camX = g_camY = 0;
     g_sx = g_sy = 0;
 }
@@ -682,6 +1318,7 @@ bool sorMouseFreeCamera(float &yaw, float &pitch)
     float dx, dy;
     {
         std::lock_guard<std::mutex> l(g_lock);
+        aggiungiRaw();
         dx = g_camX;
         dy = g_camY;
         g_camX = g_camY = 0;

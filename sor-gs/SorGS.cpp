@@ -78,11 +78,36 @@ namespace
 	std::atomic<int> s_wide_req{-1}; // sorgs_wide
 	int s_wide_cur = -1;              // GS thread
 	std::atomic<int> s_wire_req{0};   // sorgs_wireframe: 1 wires, read by the GS thread before each frame
+	std::atomic<int> s_osd_req{-1};   // sorgs_osd (F6 while playing): 1 on, 0 off, -1 nothing asked; read by the GS thread
+	std::atomic<int> s_osd_on{0};     // the OSD as last asked: SORGS_OSD at sorgs_open, then each F6 (sorgs_osd)
 	float s_wide_custom = 0.0f;      // 21:9 / 32:9: PCSX2's custom ratio
 	std::vector<u8> s_cur;
 	alignas(64) u8 s_regs_in[0x2000] = {}; // the game writes the privileged registers here (sorgs_regs)
 	bool s_open = false;
 	u64 s_frames = 0, s_stat_packets = 0, s_stat_bytes = 0, s_stat_cut = 0, s_cut_told = 0, s_dropped = 0;
+	bool s_metrics_started = false; // GS thread: PerformanceMetrics reset at the OSD's first frame, again after F6
+
+	// The OSD on or off while playing (F6 in sor.exe, sorgs_osd), on the GS thread between two frames: the same lines
+	// sorgs_open sets from SORGS_OSD (the author, 15/12/2026, report 2: a player could not turn it off). GPU timing is
+	// already on since GSopen; asked again as PCSX2's GSUpdateConfig does when OsdShowGPU turns on.
+	void SetOsd(bool on)
+	{
+		for (Pcsx2Config::GSOptions* o : {&EmuConfig.GS, &GSConfig})
+		{
+			o->OsdShowFPS = on;
+			o->OsdShowResolution = on;
+			o->OsdShowGSStats = on;
+			o->OsdShowFrameTimes = on;
+			o->OsdShowGPU = on;
+			o->OsdMessagesPos = on ? OsdOverlayPos::TopLeft : OsdOverlayPos::None; // as sorgs_open
+		}
+		if (on && g_gs_device && !g_gs_device->SetGPUTimingEnabled(true))
+			GSConfig.OsdShowGPU = false;
+		if (on)
+			s_metrics_started = false; // a new graph, without the time it was off
+		g_sor_overlays_without_vm = on;
+		std::fprintf(stderr, "[sor-gs] OSD %s (F6)\n", on ? "on" : "off");
+	}
 
 	// Between the two: under s_q_lock.
 	std::mutex s_q_lock;
@@ -289,9 +314,14 @@ namespace
 	{
 		if (s_parent)
 		{
-			RECT rc = {};
+			// The child window follows the game window's client area. Minimized, that area is 0x0: the child is now left
+			// as it is (19/11/2026). Before, it was shrunk to 0x0 and was not fitted again when the game window came back
+			// at the same size as s_last_w/h (black picture; with Vulkan, later resizes left the picture at the old size in
+			// a corner). The child's own size is compared now, not s_last_w/h, so it is fitted again whenever it differs.
+			RECT rc = {}, cur = {};
 			GetClientRect(s_parent, &rc);
-			if (rc.right != s_last_w || rc.bottom != s_last_h)
+			GetClientRect(s_hwnd, &cur);
+			if (rc.right > 0 && rc.bottom > 0 && !IsIconic(s_parent) && (rc.right != cur.right || rc.bottom != cur.bottom))
 				SetWindowPos(s_hwnd, nullptr, 0, 0, rc.right, rc.bottom, SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
 		}
 		RECT cr = {};
@@ -1026,6 +1056,8 @@ namespace
 			const s64 pop_ns = VsNowNs(); // sor-gs timing: how long the frame waited for the GS thread
 			const auto busy0 = std::chrono::steady_clock::now();
 			g_sor_wireframe = s_wire_req.load(std::memory_order_relaxed) != 0; // debug view, a whole frame at a time
+			if (const int osd = s_osd_req.exchange(-1, std::memory_order_relaxed); osd >= 0)
+				SetOsd(osd != 0); // F6 while playing (sorgs_osd), a whole frame at a time
 			{
 				static const char* const hp2_file = std::getenv("SORGS_HALFPIXEL2_FILE"); // tests, see the top
 				static unsigned hp2_tick = 0;
@@ -1066,7 +1098,6 @@ namespace
 				}
 				if (g_sor_overlays_without_vm)
 				{   // the OSD's FPS and frame-time graph: PCSX2's VM does this at every vsync, here there is no VM
-					static bool s_metrics_started = false;
 					if (!s_metrics_started)
 					{
 						s_metrics_started = true;
@@ -1186,8 +1217,13 @@ SORGS_API int sorgs_open(void* parent, float upscale, int renderer)
 	// draw them too, and the vsync loop feeds the numbers (PerformanceMetrics::Update before GSvsync). The FPS line is
 	// red below 95% of the target.
 	g_sor_overlays_without_vm = show;
-	// With ReShade on (sor.exe loaded ReShade64.dll), its effects are drawn under the overlay (sor_reshade.cpp).
-	if (show && !g_sor_effects_before_overlay)
+	s_osd_on.store(show ? 1 : 0, std::memory_order_relaxed);
+	s_osd_req.store(-1, std::memory_order_relaxed);
+	std::fprintf(stderr, "[sor-gs] OSD %s at start (F6 turns it on and off while playing)\n", show ? "on" : "off");
+	// With ReShade on (sor.exe loaded ReShade64.dll), its effects are drawn under the overlay (sor_reshade.cpp). The
+	// add-on goes in with the OSD off too, since F6 can turn it on while playing and the add-on must be there before
+	// the GS device is created; the devices call it only while the overlay is on (GSDevice11/12 EndPresent).
+	if (!g_sor_effects_before_overlay)
 	{
 		HMODULE self = nullptr;
 		GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
@@ -1402,6 +1438,13 @@ SORGS_API void sorgs_wide(int on)
 	s_wide_req.store(on ? 1 : 0, std::memory_order_relaxed);
 }
 
+// The lock-on dot's colour, 0xRRGGBB: the game (pc/sor_attori.cpp) sends it once a frame; GSState::FlushPrim paints it.
+extern std::atomic<u32> g_sor_lock_rgb;
+SORGS_API void sorgs_lockcolour(unsigned int rgb)
+{
+	g_sor_lock_rgb.store(rgb, std::memory_order_relaxed);   // bit 24: hit marker, 25: red lines, 26..31: their frame
+}
+
 // Debug view: the game's triangles (the 3D world, some of the HUD) drawn as wires; points, lines and sprites (the
 // screen clear, the copy to the display buffer, full-screen effects, most menus) stay as they are. on: 1 wires,
 // 0 normal. Accepted only with SORGS_WIREFRAME=1 (the launcher's DEBUG page): returns -1 without it, 0 when the
@@ -1415,6 +1458,21 @@ SORGS_API int sorgs_wireframe(int on)
 		return 0;
 	s_wire_req.store(on ? 1 : 0, std::memory_order_relaxed);
 	return 1;
+}
+
+// F6 while playing (sor.exe, gs_pcsx2_mirror.cpp sorGpuOsdKey): the OSD of the GRAPHICS page's OSD row (FPS, GS stats,
+// frame times, resolution, GPU) on (1), off (0) or the other way from now (-1), from the next frame the GS thread
+// draws. Returns the OSD as asked now (1 on, 0 off), -1 when the GS is not open. One caller at a time (the window loop).
+SORGS_API int sorgs_osd(int on)
+{
+	if (!s_open)
+		return -1;
+	if (on < 0)
+		on = s_osd_on.load(std::memory_order_relaxed) ? 0 : 1;
+	on = on ? 1 : 0;
+	s_osd_on.store(on, std::memory_order_relaxed);
+	s_osd_req.store(on, std::memory_order_relaxed);
+	return on;
 }
 
 SORGS_API void* sorgs_regs()

@@ -1,0 +1,6 @@
+// The application manifest of sor.exe / sor-usa.exe (resource type 24 = RT_MANIFEST, id 1 = the program's own).
+// See sor.manifest: it makes the process code page UTF-8, for game folders and disc images with any letters.
+1 24 "sor.manifest"
+// The gold coin (resource type 14 = RT_GROUP_ICON): the icon of the file, of the window (sor_profilo.cpp sorIcona) and of the
+// taskbar. Until 2.9.5 it was read from the launcher, which the package no longer has.
+1 ICON "sor.ico"

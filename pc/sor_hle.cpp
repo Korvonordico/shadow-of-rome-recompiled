@@ -26,6 +26,7 @@
 #include <string>
 #include <vector>
 #include "sor_indirizzi.h" // SA(): the game's addresses, European or American build
+#include "sor_installed_eu.h" // the European disc installed on the PC (sorLocalEU, at the end)
 
 namespace
 {
@@ -78,6 +79,7 @@ namespace
             v.size = le32(r + 10);
             v.cartella = (r[25] & 2) != 0;
             const uint8_t nl = r[32];
+            if (!nl || nl > l - 33) return;
             std::string nome(reinterpret_cast<const char *>(r + 33), nl);
             i += l;
             if (nl == 1 && (nome[0] == 0 || nome[0] == 1))
@@ -600,6 +602,21 @@ namespace
             scriviVolumi(bgm, se);
     }
 
+    // 5b. The lock-on marker is on from the start (the author, 25/12/2026). The game draws it only with bit 0x4 of
+    //    Configdata +0x11 (Lock_on_cursor_disp, 0x1FDAB0), a choice of its own OPTIONS that classCONFIGDATA::config_reset
+    //    (0x2F26D0) leaves off. Here the reset turns it on; a choice saved on the memory card still wins, and OPTIONS
+    //    can turn it off as before.
+    PS2Runtime::RecompiledFunction g_cfgReset = nullptr;
+
+    void cfgReset(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
+    {
+        const uint32_t config = GPR_U32(ctx, 4);
+        g_cfgReset(rdram, ctx, rt);
+        rdram[(config + 0x11u) & PS2_RAM_MASK] |= 0x4u;
+        std::printf("[sor] game options reset: lock-on marker on\n");
+        std::fflush(stdout);
+    }
+
     // 6. Evidence of the volumes the game sends to the sound side (9/11): one line each time a value changes.
     //    classBGM_TASK::set_bgm_volume (0x2F7460): a1 = BGM VOLUME * 9 (0..90), it reaches the SPU2 as BVOL (see the
     //    "[sor] spu: bgm volume" line of iop_spu2.cpp). classSNDDRV::set_mastervol (0x229890): a1 = SE master volume
@@ -723,8 +740,12 @@ void sorSaltaFilmati(PS2Runtime &rt)
     rt.registerFunction(SA(0x309620u), filmatoNiente); // classMOVIE_TASK::task_init
 }
 
+#include "sor_text.h"
+
 void sorInstallaSostituzioni(PS2Runtime &rt)
 {
+    // End of CPK0 decompression, including resources split over multiple reads.
+    sorText::install(rt, SA(0x2A0130u));
     rt.registerFunction(SA(0x120190u), cercaFile); // sceCdSearchFile
     rt.registerFunction(SA(0x11FE90u), cercaFile); // sceCdLayerSearchFile
     if (std::getenv("SOR_SENZAFILMATI")) // for tests: the movies are skipped, the same keys always land on the same screens
@@ -739,6 +760,9 @@ void sorInstallaSostituzioni(PS2Runtime &rt)
     g_cfgUpdate = rt.lookupFunction(SA(0x2F2520u));
     if (g_cfgUpdate && !std::getenv("SOR_NO_VOLUMI"))
         rt.registerFunction(SA(0x2F2520u), cfgUpdate); // classCONFIGDATA::config_update: volumes shared with the launcher
+    g_cfgReset = rt.lookupFunction(SA(0x2F26D0u));
+    if (g_cfgReset)
+        rt.registerFunction(SA(0x2F26D0u), cfgReset); // classCONFIGDATA::config_reset: lock-on marker on
     g_setBgm = rt.lookupFunction(SA(0x2F7460u));
     g_setSe = rt.lookupFunction(SA(0x229890u));
     if (g_setBgm)
@@ -784,4 +808,85 @@ void sorInstallaSostituzioni(PS2Runtime &rt)
         ++avvolte;
     }
     std::printf("[sor] traccia attiva su %zu funzioni\n", avvolte);
+}
+
+extern "C" bool sorLocalFind(const char *path, unsigned *lsn, unsigned *size, bool *directory)
+{
+    std::lock_guard<std::mutex> lock(g_isoMutex);
+    leggiIso();
+    auto it = g_iso.find(normalizza(path));
+    if (it == g_iso.end()) return false;
+    *lsn = it->second.lsn;
+    *size = it->second.size;
+    *directory = it->second.cartella;
+    return true;
+}
+
+namespace {
+// Directory records are immutable. Open a separate stream per file and thread; never hash during play.
+struct LocalDisc {
+    struct Part { uint64_t bytes; std::ifstream stream; };
+    std::map<unsigned, Part> parts;
+    unsigned end = 0;
+    LocalDisc() {
+        const auto index = PS2Runtime::getIoPaths().cdImage;
+        std::lock_guard<std::mutex> lock(g_isoMutex);
+        leggiIso();
+        std::error_code ec;
+        auto prefix = std::filesystem::file_size(index, ec);
+        if (ec || prefix > 16777216) return;
+        parts[0] = {prefix, std::ifstream(index, std::ios::binary)};
+        for (const auto &entry : g_iso) {
+            const auto &v = entry.second;
+            if (v.cartella || !v.size) continue;
+            auto name = entry.first.substr(1);
+            if (name.empty() || name.find("..") != std::string::npos || name.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_./") != std::string::npos || name.front() == '/') return;
+            parts[v.lsn] = {v.size, std::ifstream(index.parent_path() / name, std::ios::binary)};
+        }
+        end = parts.rbegin()->first + (parts.rbegin()->second.bytes + 2047) / 2048;
+    }
+    bool read(unsigned at, unsigned count, char *out) {
+        if (!out || !count || at >= end || count > end - at) return false;
+        while (count) {
+            auto i = std::prev(parts.upper_bound(at));
+            auto &p = i->second;
+            uint64_t offset = uint64_t(at - i->first) * 2048;
+            if (offset >= p.bytes) {
+                auto next = std::next(i);
+                unsigned n = std::min(count, (next == parts.end() ? end : next->first) - at);
+                std::memset(out, 0, size_t(n) * 2048);
+                at += n; count -= n; out += size_t(n) * 2048;
+                continue;
+            }
+            size_t bytes = std::min<uint64_t>(p.bytes - offset, uint64_t(count) * 2048);
+            unsigned n = (bytes + 2047) / 2048;
+            p.stream.clear();
+            if (!p.stream.seekg(offset).read(out, bytes)) return false;
+            std::memset(out + bytes, 0, size_t(n) * 2048 - bytes);
+            at += n; count -= n; out += size_t(n) * 2048;
+        }
+        return true;
+    }
+};
+LocalDisc &localDisc() { thread_local LocalDisc disc; return disc; }
+}
+extern "C" unsigned sorLocalSectors() { return localDisc().end; }
+
+// The European disc installed on the PC (pc/sor_installed_eu.h; START screen > INSTALL, pc/sor_disco.cpp). When the
+// disc image the game was given is the installed index (sor-eu.index), the runtime's sector reads come here instead
+// of reading the image file: Support.h readCdSectors (the EE) and iop_cdvd.cpp readSectors (the IOP). Each thread
+// keeps its own open files. False = those sectors are not in the installed files: the read fails as a bad disc would.
+extern "C" bool sorLocalEU(unsigned lsn, unsigned count, void *out)
+{
+    thread_local const bool modern = PS2Runtime::getIoPaths().cdImage.filename() == "sor.index";
+    if (modern) return localDisc().read(lsn, count, static_cast<char *>(out));
+    thread_local sor::InstalledEU data;
+    thread_local int state = 0; // 0 = not opened yet, 1 = ready, -1 = the files are missing or damaged
+    if (state == 0)
+    {
+        state = data.open(PS2Runtime::getIoPaths().cdImage.parent_path()) ? 1 : -1;
+        if (state < 0)
+            std::fprintf(stderr, "[installed-eu] the installed files are missing or damaged\n");
+    }
+    return state > 0 && data.read(lsn, count, static_cast<char *>(out));
 }

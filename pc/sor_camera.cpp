@@ -47,7 +47,7 @@
 #include "ps2_runtime.h"
 #include "ps2_runtime_macros.h"
 #include "raylib.h"
-#include "../ps2recomp/ps2xRuntime/src/lib/Kernel/Stubs/Pad.h" // setPadOverrideState / clearPadOverrideState
+#include "../thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/Stubs/Pad.h" // setPadOverrideState / clearPadOverrideState
 
 #include <algorithm>
 #include <cctype>

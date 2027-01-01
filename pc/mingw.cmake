@@ -1,7 +1,12 @@
-# Compilazione per Windows 64 bit da WSL con llvm-mingw (~/rg/llvm-mingw).
+# Builds for 64-bit Windows from WSL with llvm-mingw.
 set(CMAKE_SYSTEM_NAME Windows)
 set(CMAKE_SYSTEM_PROCESSOR x86_64)
-set(LLVM_MINGW "$ENV{HOME}/rg/llvm-mingw")
+# The compiler: the LLVM_MINGW environment variable, or ~/llvm-mingw (README, Step 1).
+if(DEFINED ENV{LLVM_MINGW})
+  set(LLVM_MINGW "$ENV{LLVM_MINGW}")
+else()
+  set(LLVM_MINGW "$ENV{HOME}/llvm-mingw")
+endif()
 set(CMAKE_C_COMPILER "${LLVM_MINGW}/bin/x86_64-w64-mingw32-clang")
 set(CMAKE_CXX_COMPILER "${LLVM_MINGW}/bin/x86_64-w64-mingw32-clang++")
 set(CMAKE_RC_COMPILER "${LLVM_MINGW}/bin/x86_64-w64-mingw32-windres")

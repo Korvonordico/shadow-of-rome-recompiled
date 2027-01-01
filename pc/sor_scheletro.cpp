@@ -285,7 +285,9 @@ namespace
         // running along the track, normal on the pictures. A broken matrix JUMPS: so for them the far rule counts only
         // when the farthest joint got more than half the limit farther in one step (then it must stay out kNeed steps).
         // Characters keep the plain rule (the `bbtest bone` test: one joint of the player 1000 units away at once).
-        const bool farJump = t.list < 3 || t.badFar > 0 || farthest - t.lastFar > 0.5f * farLimit;
+        // Type 000b0807 is that race object: its joints ARE the rival chariots, and one put back on the track jumps
+        // thousands of units at once (31/12/2026, area 033): the far rule says nothing about it.
+        const bool farJump = t.type != 0x000b0807u && (t.list < 3 || t.badFar > 0 || farthest - t.lastFar > 0.5f * farLimit);
         if (bonesMoved)
             t.lastFar = farthest;
         if (farthest > farLimit && farJump)

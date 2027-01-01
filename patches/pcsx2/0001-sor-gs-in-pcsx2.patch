@@ -10,6 +10,174 @@ index b0c3945..b596ac3 100644
  
  if(ENABLE_QT_UI)
  	add_subdirectory(pcsx2-qt)
+diff --git a/pcsx2/GS/GSState.cpp b/pcsx2/GS/GSState.cpp
+index 88fdbb3..60f4c88 100644
+--- a/pcsx2/GS/GSState.cpp
++++ b/pcsx2/GS/GSState.cpp
+@@ -6,6 +6,7 @@
+ #include "GS/GSGL.h"
+ #include "GS/GSPerfMon.h"
+ #include "GS/GSUtil.h"
++#include "Config.h"
+ 
+ #include "common/Console.h"
+ #include "common/BitUtils.h"
+@@ -18,6 +19,8 @@
+ #include <sstream>
+ #include <iomanip>
+ #include <bit>
++#include <chrono>
++#include <unordered_map>
+ 
+ u64 GSState::s_n = 0;
+ u64 GSState::s_last_transfer_draw_n = 0;
+@@ -2510,6 +2513,9 @@ void GSState::IncDraw()
+ 	s_n++;
+ }
+ 
++// SOR: the lock-on dot's colour, 0xRRGGBB (sorgs_lockcolour, sor-gs/SorGS.cpp), white until the game says otherwise
++std::atomic<u32> g_sor_lock_rgb{0xFFFFFFu};
++
+ void GSState::FlushPrim()
+ {
+ 	if (m_index->tail > 0)
+@@ -2587,6 +2593,136 @@ void GSState::FlushPrim()
+ #endif
+ 		// Update scissor, it may have been modified by a previous draw
+ 		m_env.CTXT[PRIM->CTXT].UpdateScissor();
++		// SOR: SORGS_TEXLOG=1 (tests): each texture a draw uses, in sor_gs_tex.log, when first seen and again after 2 s
++		// away, with the time and the draw's box (PS2 pixels): to find what draws NOW LOADING (the game's frame code,
++		// and so F3, does not run while it loads)
++		{
++			static const bool s_texlog = std::getenv("SORGS_TEXLOG") && std::getenv("SORGS_TEXLOG")[0] == '1';
++			if (s_texlog && PRIM->TME && idx_buff.tail)
++			{
++				static FILE* f = std::fopen("sor_gs_tex.log", "w");
++				static const auto t0 = std::chrono::steady_clock::now();
++				static std::unordered_map<u64, std::chrono::steady_clock::time_point> last;
++				const auto now = std::chrono::steady_clock::now();
++				const u64 key = (u64)m_context->TEX0.TBP0 | ((u64)m_context->TEX0.PSM << 16) | ((u64)m_context->TEX0.CBP << 24);
++				auto it = last.find(key);
++				const bool show = it == last.end() || now - it->second > std::chrono::seconds(2);
++				last[key] = now;
++				if (show && f)
++				{
++					int x0 = 1 << 30, x1 = -(1 << 30), y0 = 1 << 30, y1 = -(1 << 30);
++					for (u32 i = 0; i < idx_buff.tail; i++)
++					{
++						const GSVertex& v = vtx_buff.buff[idx_buff.buff[i]];
++						x0 = std::min<int>(x0, v.XYZ.X); x1 = std::max<int>(x1, v.XYZ.X);
++						y0 = std::min<int>(y0, v.XYZ.Y); y1 = std::max<int>(y1, v.XYZ.Y);
++					}
++					const int ox = m_context->XYOFFSET.OFX, oy = m_context->XYOFFSET.OFY;
++					std::fprintf(f, "t=%8.2f tbp=%x psm=%x cbp=%x prim=%d n=%u fst=%d box=%d,%d..%d,%d\n",
++						std::chrono::duration<double>(now - t0).count(), (u32)m_context->TEX0.TBP0, (u32)m_context->TEX0.PSM,
++						(u32)m_context->TEX0.CBP, (int)m_env.PRIM.PRIM, idx_buff.tail, (int)PRIM->FST,
++						(x0 - ox) / 16, (y0 - oy) / 16, (x1 - ox) / 16, (y1 - oy) / 16);
++					std::fflush(f);
++				}
++			}
++		}
++		// SOR: the lock-on marker. The game draws 4 yellow wedges (texture tbp 0x1a00, texels 168..184 x 40..72,
++		// FST) that close in and spread out around the target. Every vertex of such a batch is moved onto one small
++		// fixed square at the batch's centre, with texels 168..184 x 48..64, where the HD sheet has a white dot:
++		// so all wedges draw the same still dot. SORGS_LOCKON=0 leaves the wedges as they are (tests).
++		{
++			static const bool s_lockon = !(std::getenv("SORGS_LOCKON") && std::getenv("SORGS_LOCKON")[0] == '0');
++			if (s_lockon && PRIM->TME && PRIM->FST && m_context->TEX0.TBP0 == 0x1a00 && idx_buff.tail >= 6)
++			{
++				bool all = true;
++				u32 n = 0;
++				u64 sx = 0, sy = 0;
++				for (u32 i = 0; i < idx_buff.tail && all; i++)
++				{
++					const GSVertex& v = vtx_buff.buff[idx_buff.buff[i]];
++					all = v.U >= 168 * 16 && v.U <= 184 * 16 && v.V >= 40 * 16 && v.V <= 72 * 16;
++					sx += v.XYZ.X;
++					sy += v.XYZ.Y;
++					n++;
++				}
++				if (all && n)
++				{
++					const int cx = static_cast<int>(sx / n), cy = static_cast<int>(sy / n);
++					// on a hit (bit 24 of sorgs_lockcolour) the hit marker for a moment: the dot with four short
++					// diagonal lines, on a square as much wider. Both cells inside the wedge's texels (168..184 x
++					// 40..72): the draw clamps to that region. Dot 40..56, hit marker 56..72.
++					const u32 lockv = g_sor_lock_rgb.load(std::memory_order_relaxed);
++					const bool hit = (lockv >> 24) & 1;
++					// the dot takes the first half of the wedges, coloured by the target's life; on a hit the other
++					// half shows the lines (white, red on the killing hit). Not hit: all of them the dot.
++					const u32 per = GSUtil::GetPrimClass(m_env.PRIM.PRIM) == GS_PRIM_CLASS::GS_SPRITE_CLASS ? 2 : 3;
++					const u32 prims = idx_buff.tail / per;
++					const u32 dot_rgb = lockv & 0xFFFFFFu, line_rgb = ((lockv >> 25) & 1) ? 0xFF2020u : 0xFFFFFFu;
++					const u32 umid = 176 * 16, vmid = 56 * 16;
++					for (u32 i = 0; i < idx_buff.tail; i++)
++					{
++						GSVertex& v = vtx_buff.buff[idx_buff.buff[i]];
++						if (v.FOG == 0x50524F53u) // already moved (shared vertex)
++							continue;
++						const bool lines = hit && prims >= 2 && i / per >= prims / 2;
++						// the killing hit's lines spread out: 54 to 96 over its frames (bits 26..31)
++						const int kill_t = ((lockv >> 25) & 1) ? static_cast<int>(lockv >> 26) : 0;
++						const int r = lines ? 54 + std::min(kill_t, 27) * 42 / 27 : 20; // half side, PS2 px x16
++						const int u0 = 168, v0 = lines ? 56 : 40;
++						const bool right = v.U > umid, bottom = v.V > vmid;
++						v.XYZ.X = static_cast<u16>(cx + (right ? r : -r));
++						v.XYZ.Y = static_cast<u16>(cy + (bottom ? r : -r));
++						v.U = static_cast<u16>(right ? (u0 + 16) * 16 - 4 : u0 * 16 + 4);
++						v.V = static_cast<u16>(bottom ? (v0 + 16) * 16 - 4 : v0 * 16 + 4);
++						// 0x80 is "as the texture" in the modulate the game uses
++						const u32 rgb = lines ? line_rgb : dot_rgb;
++						v.RGBAQ.R = ((rgb >> 16) & 0xFF) * 0x80 / 0xFF;
++						v.RGBAQ.G = ((rgb >> 8) & 0xFF) * 0x80 / 0xFF;
++						v.RGBAQ.B = (rgb & 0xFF) * 0x80 / 0xFF;
++						v.FOG = 0x50524F53u;
++					}
++				}
++			}
++		}
++		// SOR: NOW LOADING (25/11/2026, the author: «devi solo renderlo 4/3... solo quello, la scritta»). The game's frame
++		// code does not run while it loads, so the port's 4:3 squeeze (pc/main_sor.cpp) never sees it: the letters
++		// (font sheet tbp 0x2320, 16x16 at the bottom, sor_gs_tex.log of his loadings) are squeezed here about the
++		// picture's centre (the 512 px picture, as the HUD in play). SORGS_LOADING43=0 leaves them stretched (tests).
++		{
++			static const bool s_load43 = !(std::getenv("SORGS_LOADING43") && std::getenv("SORGS_LOADING43")[0] == '0');
++			if (s_load43 && PRIM->TME && m_context->TEX0.TBP0 == 0x2320 && vtx_buff.tail >= 2 &&
++				EmuConfig.CurrentAspectRatio != AspectRatioType::R4_3)
++			{
++				const int ox = m_context->XYOFFSET.OFX, oy = m_context->XYOFFSET.OFY;
++				int x0 = 1 << 30, x1 = -(1 << 30), y0 = 1 << 30;
++				for (u32 i = 0; i < vtx_buff.tail; i++)
++				{
++					const GSVertex& v = vtx_buff.buff[i];
++					x0 = std::min<int>(x0, v.XYZ.X); x1 = std::max<int>(x1, v.XYZ.X); y0 = std::min<int>(y0, v.XYZ.Y);
++				}
++				// big letters low on the screen only (the same font sheet writes small text elsewhere)
++				const bool big = (y0 - oy) >= 185 * 16;
++				int w0 = 1 << 30, w1 = 0;
++				if (GSUtil::GetPrimClass(m_env.PRIM.PRIM) != GS_PRIM_CLASS::GS_SPRITE_CLASS)
++					w0 = w1 = 16 * 16;   // not sprites: no per-letter width to check
++				for (u32 i = 0; w1 != 16 * 16 && i + 1 < vtx_buff.tail; i += 2)
++				{
++					const int w = std::abs((int)vtx_buff.buff[i + 1].XYZ.X - (int)vtx_buff.buff[i].XYZ.X);
++					w0 = std::min(w0, w); w1 = std::max(w1, w);
++				}
++				if (big && w0 >= 12 * 16 && w1 <= 24 * 16)
++				{
++					const float ar = EmuConfig.CurrentCustomAspectRatio > 0.0f ? EmuConfig.CurrentCustomAspectRatio : 16.0f / 9.0f;
++					const float k = ar / (4.0f / 3.0f);
++					const int cx = ox + 256 * 16;
++					for (u32 i = 0; i < vtx_buff.tail; i++)
++					{
++						GSVertex& v = vtx_buff.buff[i];
++						v.XYZ.X = static_cast<u16>(cx + static_cast<int>((static_cast<int>(v.XYZ.X) - cx) / k));
++					}
++				}
++			}
++		}
+ 		m_vt.Update(vtx_buff.buff, idx_buff.buff, vtx_buff.tail, idx_buff.tail, GSUtil::GetPrimClass(PRIM->PRIM));
+ 
+ 		// Texel coordinate rounding
 diff --git a/pcsx2/GS/Renderers/Common/GSDevice.cpp b/pcsx2/GS/Renderers/Common/GSDevice.cpp
 index b3c8d65..efd7b56 100644
 --- a/pcsx2/GS/Renderers/Common/GSDevice.cpp
@@ -75,7 +243,7 @@ index 35ab6fc..80e7c24 100644
  			PerformanceMetrics::OnGPUPresent(gpu_time, gpu_stats.vs_invocations, gpu_stats.ps_invocations);
  		}
 diff --git a/pcsx2/GS/Renderers/DX11/GSDevice11.cpp b/pcsx2/GS/Renderers/DX11/GSDevice11.cpp
-index 1dd7600..2fcaeed 100644
+index 1dd7600..bd17dfd 100644
 --- a/pcsx2/GS/Renderers/DX11/GSDevice11.cpp
 +++ b/pcsx2/GS/Renderers/DX11/GSDevice11.cpp
 @@ -650,6 +650,7 @@ void GSDevice11::Destroy()
@@ -86,17 +254,19 @@ index 1dd7600..2fcaeed 100644
  
  	if (m_state.rtv)
  	{
-@@ -1138,8 +1139,19 @@ GSDevice::PresentResult GSDevice11::BeginPresent(bool frame_skip)
+@@ -1138,8 +1139,21 @@ GSDevice::PresentResult GSDevice11::BeginPresent(bool frame_skip)
  	return PresentResult::OK;
  }
  
 +extern void (*g_sor_effects_before_overlay)(void* back_buffer);
++extern bool g_sor_overlays_without_vm;
 +
  void GSDevice11::EndPresent()
  {
 +	// sor: ReShade's effects go on the game picture only, the overlay is drawn after them (sor-gs sor_reshade.cpp).
-+	// ReShade saves and restores the context state around them.
-+	if (g_sor_effects_before_overlay)
++	// ReShade saves and restores the context state around them. Only while the overlay is on (F6 turns it on and off
++	// while playing): with it off, ReShade draws its effects at Present as it always did.
++	if (g_sor_effects_before_overlay && g_sor_overlays_without_vm)
 +	{
 +		wil::com_ptr_nothrow<ID3D11Resource> bb;
 +		m_swap_chain_rtv->GetResource(bb.put());
@@ -106,7 +276,7 @@ index 1dd7600..2fcaeed 100644
  	RenderImGui();
  
  	// See note in BeginPresent() for why it's conditional on vsync-off.
-@@ -3208,6 +3220,10 @@ void GSDevice11::RenderHW(GSHWDrawConfig& config)
+@@ -3208,6 +3222,10 @@ void GSDevice11::RenderHW(GSHWDrawConfig& config)
  	SetupVS(config.vs, &config.cb_vs);
  	SetupPS(config.ps, &config.cb_ps, config.sampler);
  
@@ -117,7 +287,7 @@ index 1dd7600..2fcaeed 100644
  	if (primid_texture)
  	{
  		OMDepthStencilSelector dss = config.depth;
-@@ -3308,6 +3324,9 @@ void GSDevice11::RenderHW(GSHWDrawConfig& config)
+@@ -3308,6 +3326,9 @@ void GSDevice11::RenderHW(GSHWDrawConfig& config)
  			one_barrier, config.alpha_second_pass.require_full_barrier, rtsize);
  	}
  
@@ -127,7 +297,7 @@ index 1dd7600..2fcaeed 100644
  	if (colclip_rt)
  	{
  		config.colclip_update_area = config.colclip_update_area.runion(config.drawarea);
-@@ -3325,6 +3344,28 @@ void GSDevice11::RenderHW(GSHWDrawConfig& config)
+@@ -3325,6 +3346,28 @@ void GSDevice11::RenderHW(GSHWDrawConfig& config)
  	}
  }
  
@@ -170,7 +340,7 @@ index 8fc99a4..ec757e2 100644
  	GSHWDrawConfig::VSConstantBuffer m_vs_cb_cache;
  	GSHWDrawConfig::PSConstantBuffer m_ps_cb_cache;
 diff --git a/pcsx2/GS/Renderers/DX12/GSDevice12.cpp b/pcsx2/GS/Renderers/DX12/GSDevice12.cpp
-index e2b6505..0476fd5 100644
+index e2b6505..491b6f4 100644
 --- a/pcsx2/GS/Renderers/DX12/GSDevice12.cpp
 +++ b/pcsx2/GS/Renderers/DX12/GSDevice12.cpp
 @@ -2,6 +2,7 @@
@@ -220,19 +390,21 @@ index e2b6505..0476fd5 100644
  	return true;
  }
  
-@@ -1439,11 +1451,30 @@ GSDevice::PresentResult GSDevice12::BeginPresent(bool frame_skip)
+@@ -1439,11 +1451,32 @@ GSDevice::PresentResult GSDevice12::BeginPresent(bool frame_skip)
  	return PresentResult::OK;
  }
  
 +extern void (*g_sor_effects_before_overlay)(void* back_buffer);
++extern bool g_sor_overlays_without_vm;
 +
  void GSDevice12::EndPresent()
  {
 +	GSTexture12* swap_chain_buf = m_swap_chain_buffers[m_current_swap_chain_buffer].get();
 +
 +	// sor: ReShade's effects go on the game picture only, the overlay is drawn after them (sor-gs sor_reshade.cpp).
-+	// The game picture is submitted first so ReShade's own command list runs after it on the same queue.
-+	if (g_sor_effects_before_overlay && ExecuteCommandList(WaitType::None))
++	// The game picture is submitted first so ReShade's own command list runs after it on the same queue. Only while
++	// the overlay is on (F6 turns it on and off while playing): with it off, ReShade draws its effects at Present.
++	if (g_sor_effects_before_overlay && g_sor_overlays_without_vm && ExecuteCommandList(WaitType::None))
 +	{
 +		g_sor_effects_before_overlay(swap_chain_buf->GetResource());
 +		InvalidateCachedState();
@@ -252,7 +424,7 @@ index e2b6505..0476fd5 100644
  	m_current_swap_chain_buffer = ((m_current_swap_chain_buffer + 1) % static_cast<u32>(m_swap_chain_buffers.size()));
  
  	swap_chain_buf->TransitionToState(GSTexture12::ResourceState::Present);
-@@ -1456,7 +1487,9 @@ void GSDevice12::EndPresent()
+@@ -1456,7 +1489,9 @@ void GSDevice12::EndPresent()
  
  	const UINT sync_interval = static_cast<UINT>(m_vsync_mode == GSVSyncMode::FIFO);
  	const UINT flags = (m_vsync_mode == GSVSyncMode::Disabled && m_using_allow_tearing) ? DXGI_PRESENT_ALLOW_TEARING : 0;
@@ -262,7 +434,7 @@ index e2b6505..0476fd5 100644
  
  	InvalidateCachedState();
  }
-@@ -3177,6 +3210,9 @@ bool GSDevice12::CompilePostProcessingPipelines()
+@@ -3177,6 +3212,9 @@ bool GSDevice12::CompilePostProcessingPipelines()
  	return true;
  }
  
@@ -272,7 +444,7 @@ index e2b6505..0476fd5 100644
  void GSDevice12::DestroyResources()
  {
  	m_convert_vs.reset();
-@@ -3185,6 +3221,11 @@ void GSDevice12::DestroyResources()
+@@ -3185,6 +3223,11 @@ void GSDevice12::DestroyResources()
  	m_cas_upscale_pipeline.reset();
  	m_cas_root_signature.reset();
  
@@ -284,7 +456,7 @@ index e2b6505..0476fd5 100644
  	m_tfx_pipelines.clear();
  	m_tfx_pixel_shaders.clear();
  	m_tfx_vertex_shaders.clear();
-@@ -3475,13 +3516,73 @@ GSDevice12::ComPtr<ID3D12PipelineState> GSDevice12::CreateTFXPipeline(const Pipe
+@@ -3475,13 +3518,73 @@ GSDevice12::ComPtr<ID3D12PipelineState> GSDevice12::CreateTFXPipeline(const Pipe
  	return pipeline;
  }
  
@@ -371,7 +543,7 @@ index 3eeab02..49b0db7 100644
  	ComPtr<ID3DBlob> GetUtilityVertexShader(const std::string& source, const char* entry_point);
  	ComPtr<ID3DBlob> GetUtilityPixelShader(const std::string& source, const char* entry_point);
 diff --git a/pcsx2/GS/Renderers/HW/GSRendererHW.cpp b/pcsx2/GS/Renderers/HW/GSRendererHW.cpp
-index 8b058e1..e39bcb0 100644
+index 8b058e1..7f6cbc9 100644
 --- a/pcsx2/GS/Renderers/HW/GSRendererHW.cpp
 +++ b/pcsx2/GS/Renderers/HW/GSRendererHW.cpp
 @@ -15,9 +15,65 @@
@@ -440,18 +612,30 @@ index 8b058e1..e39bcb0 100644
  	MULTI_ISA_SELECT(GSRendererHWPopulateFunctions)(*this);
  	m_mipmap = GSConfig.HWMipmap;
  	SetTCOffset();
-@@ -1276,8 +1332,8 @@ void GSRendererHW::ConvertSpriteTextureShuffle(GSTextureCache::Target* rt, GSTex
+@@ -1276,8 +1332,20 @@ void GSRendererHW::ConvertSpriteTextureShuffle(GSTextureCache::Target* rt, GSTex
  
  GSVector4 GSRendererHW::RealignTargetTextureCoordinate(const GSTextureCache::Source* tex)
  {
 -	if (GSConfig.UserHacks_HalfPixelOffset <= GSHalfPixelOffset::Normal ||
 -		GSConfig.UserHacks_HalfPixelOffset >= GSHalfPixelOffset::Native ||
++	// sor-gs (Shadow of Rome port), 28/12/2026: a texture shuffle copies a target pixel by pixel, but upscaled its texture
++	// coordinates fall on the border between two texels (0, 1, 2... at the middle of the pixels), and the rounding of the
++	// vertex offset takes some to the texel before. The game's fog reads the depth in two halves, the high one by a depth test
++	// and the low one by such a copy: one texel apart, a dotted light line showed where the high half changes (the forest by
++	// the log bridge). Half an upscaled texel brings the reading to the middle. SORGS_SHUFFLE_CENTER=0: as before.
++	static const bool s_center = [] { const char* e = std::getenv("SORGS_SHUFFLE_CENTER"); return !(e && e[0] == '0'); }();
++	if (s_center && m_texture_shuffle && PRIM->FST && s_sor_hpo_tex < GSHalfPixelOffset::Native && GetUpscaleMultiplier() > 1.0f &&
++		!m_downscale_source && tex->GetScale() > 1.0f && !m_vt.IsRealLinear() && (m_vertex->buff[0].U & 15) == 0 && (m_vertex->buff[0].V & 15) == 0)
++	{
++		return GSVector4(-8.0f / tex->GetScale());
++	}
++
 +	if (s_sor_hpo_tex <= GSHalfPixelOffset::Normal ||
 +		s_sor_hpo_tex >= GSHalfPixelOffset::Native ||
  		GetUpscaleMultiplier() == 1.0f || m_downscale_source || tex->GetScale() == 1.0f ||
  		m_texture_shuffle) // Do not apply HPO on texture shuffles as it already aligns the coordinates.
  	{
-@@ -1295,7 +1351,7 @@ GSVector4 GSRendererHW::RealignTargetTextureCoordinate(const GSTextureCache::Sou
+@@ -1295,7 +1363,7 @@ GSVector4 GSRendererHW::RealignTargetTextureCoordinate(const GSTextureCache::Sou
  
  	if (PRIM->FST)
  	{
@@ -460,7 +644,7 @@ index 8b058e1..e39bcb0 100644
  		{
  			if (!linear && t_position == 8)
  			{
-@@ -2790,6 +2846,9 @@ void GSRendererHW::Draw()
+@@ -2790,6 +2858,9 @@ void GSRendererHW::Draw()
  	m_cached_ctx.FRAME = context->FRAME;
  	m_cached_ctx.ZBUF = context->ZBUF;
  
@@ -470,7 +654,7 @@ index 8b058e1..e39bcb0 100644
  	if (IsBadFrame())
  	{
  		GL_INS("HW: Warning skipping a draw call (%lld)", s_n);
-@@ -5714,6 +5773,7 @@ void GSRendererHW::SetupIA(float target_scale, float sx, float sy, bool req_vert
+@@ -5714,6 +5785,7 @@ void GSRendererHW::SetupIA(float target_scale, float sx, float sy, bool req_vert
  				{
  					m_conf.topology = GSHWDrawConfig::Topology::Triangle;
  					m_conf.indices_per_prim = 3;
@@ -478,7 +662,7 @@ index 8b058e1..e39bcb0 100644
  				}
  
  				// See note above in GS_SPRITE_CLASS.
-@@ -6303,7 +6363,7 @@ void GSRendererHW::DetermineVSConfig(GSTextureCache::Target* rt, float rtscale,
+@@ -6303,7 +6375,7 @@ void GSRendererHW::DetermineVSConfig(GSTextureCache::Target* rt, float rtscale,
  	const float oy = static_cast<float>(static_cast<int>(m_context->XYOFFSET.OFY));
  
  	// Do not apply HPO on texture shuffle draws, as the coordinates are already aligned.
@@ -487,7 +671,7 @@ index 8b058e1..e39bcb0 100644
  	{
  		sx = 2.0f * rtscale / (rtsize.x << 4);
  		sy = 2.0f * rtscale / (rtsize.y << 4);
-@@ -6333,7 +6393,7 @@ void GSRendererHW::DetermineVSConfig(GSTextureCache::Target* rt, float rtscale,
+@@ -6333,7 +6405,7 @@ void GSRendererHW::DetermineVSConfig(GSTextureCache::Target* rt, float rtscale,
  		sx = 2.0f / (unscaled_x << 4);
  		sy = 2.0f / (unscaled_y << 4);
  
@@ -496,7 +680,7 @@ index 8b058e1..e39bcb0 100644
  		{
  			ox2 = (-1.0f / (unscaled_x * rtscale));
  			oy2 = (-1.0f / (unscaled_y * rtscale));
-@@ -8208,7 +8268,7 @@ __ri void GSRendererHW::EmulateTextureSampler(const GSTextureCache::Target* rt,
+@@ -8208,7 +8280,7 @@ __ri void GSRendererHW::EmulateTextureSampler(const GSTextureCache::Target* rt,
  		// Can be seen with the cabin part of the ship in God of War, offsets are required when using FST.
  		// ST uses a normalized position so doesn't need an offset here, will break Bionicle Heroes.
  		// Do not apply HPO on texture shuffles as it already aligns the coordinates.
@@ -505,7 +689,7 @@ index 8b058e1..e39bcb0 100644
  		{
  			const u32 psm = rt ? rt->m_TEX0.PSM : ds->m_TEX0.PSM;
  			const bool can_offset = m_r.width() > GSLocalMemory::m_psm[psm].pgs.x || m_r.height() > GSLocalMemory::m_psm[psm].pgs.y;
-@@ -8279,7 +8339,7 @@ __ri void GSRendererHW::EmulateTextureSampler(const GSTextureCache::Target* rt,
+@@ -8279,7 +8351,7 @@ __ri void GSRendererHW::EmulateTextureSampler(const GSTextureCache::Target* rt,
  		const GSVector4 half_pixel = RealignTargetTextureCoordinate(tex);
  		m_conf.cb_vs.texture_offset = GSVector2(half_pixel.x, half_pixel.y);
  
@@ -514,7 +698,26 @@ index 8b058e1..e39bcb0 100644
  		{
  			const u32 psm = rt ? rt->m_TEX0.PSM : ds->m_TEX0.PSM;
  			const bool can_offset = m_r.width() > GSLocalMemory::m_psm[psm].pgs.x || m_r.height() > GSLocalMemory::m_psm[psm].pgs.y;
-@@ -8396,7 +8456,7 @@ __ri void GSRendererHW::EmulateTextureSampler(const GSTextureCache::Target* rt,
+@@ -8351,7 +8423,17 @@ __ri void GSRendererHW::EmulateTextureSampler(const GSTextureCache::Target* rt,
+ 	const int miptw = 1 << tex->m_TEX0.TW;
+ 	const int mipth = 1 << tex->m_TEX0.TH;
+ 
+-	const GSVector4 WH(static_cast<float>(tw), static_cast<float>(th), miptw * scale, mipth * scale);
++	// SOR: an HD replacement keeps m_scale 1 (GSTextureCache::CreateSource), so the shader's own bilinear (region
++	// clamp on a whole sheet: the HUD digits) took its weights and half texel at the PS2 size and drew stair steps one
++	// PS2 texel wide; the replacement's real size per PS2 texel instead.
++	float wh_sx = scale, wh_sy = scale;
++	if (tex->m_from_hash_cache && tex->m_from_hash_cache->is_replacement && tex->m_texture && !target_region &&
++		unscaled_size.x > 0 && unscaled_size.y > 0)
++	{
++		wh_sx = static_cast<float>(tex->m_texture->GetWidth()) / static_cast<float>(unscaled_size.x);
++		wh_sy = static_cast<float>(tex->m_texture->GetHeight()) / static_cast<float>(unscaled_size.y);
++	}
++	const GSVector4 WH(static_cast<float>(tw), static_cast<float>(th), miptw * wh_sx, mipth * wh_sy);
+ 
+ 	// Reduction factor when source is a target and smaller/larger than TW/TH.
+ 	m_conf.cb_ps.STScale = GSVector2(static_cast<float>(miptw) / static_cast<float>(unscaled_size.x),
+@@ -8396,7 +8478,7 @@ __ri void GSRendererHW::EmulateTextureSampler(const GSTextureCache::Target* rt,
  		// Bigger problem when WH is 1024x1024 and the target is only small.
  		// This "fixes" a lot of the rainbow garbage in games when upscaling (and xenosaga shadows + VP2 forest seem quite happy).
  		// Note that this is done on the original texture scale, during upscales it can mess up otherwise.
@@ -523,7 +726,7 @@ index 8b058e1..e39bcb0 100644
  												(GSVector4::cxpr(1.0f, 1.0f, 0.1f, 0.1f) + (GSVector4::cxpr(0.1f, 0.1f, 0.0f, 0.0f) * tex->GetScale())) :
  		                                         GSVector4::cxpr(0.5f, 0.5f, 0.1f, 0.1f);
  
-@@ -8800,7 +8860,7 @@ __ri void GSRendererHW::HandleTextureHazards(const GSTextureCache::Target* rt, c
+@@ -8800,7 +8882,7 @@ __ri void GSRendererHW::HandleTextureHazards(const GSTextureCache::Target* rt, c
  			// When using native HPO, the top-left column/row of pixels are often not drawn. Clamp these away to avoid sampling black,
  			// causing bleeding into the edges of the downsampled texture.
  			const u32 downsample_factor = static_cast<u32>(src_target->GetScale());
@@ -532,7 +735,7 @@ index 8b058e1..e39bcb0 100644
  			                                 GSVector2i(0, 0) :
  			                                 GSVector2i(downsample_factor, downsample_factor);
  			GSVector4i copy_rect = tmm.coverage;
-@@ -10841,6 +10901,13 @@ int GSRendererHW::IsScalingDraw(GSTextureCache::Source* src, bool no_gaps)
+@@ -10841,6 +10923,13 @@ int GSRendererHW::IsScalingDraw(GSTextureCache::Source* src, bool no_gaps)
  	if (GSConfig.UserHacks_NativeScaling == GSNativeScaling::Off)
  		return 0;
  
@@ -582,7 +785,7 @@ index 6da6498..a2b80f3 100644
  				if (dst->m_type == RenderTarget)
  					g_gs_device->ClearRenderTarget(dst->m_texture, 0);
 diff --git a/pcsx2/GS/Renderers/HW/GSTextureReplacements.cpp b/pcsx2/GS/Renderers/HW/GSTextureReplacements.cpp
-index 77a28df..6271cd5 100644
+index 77a28df..51852a9 100644
 --- a/pcsx2/GS/Renderers/HW/GSTextureReplacements.cpp
 +++ b/pcsx2/GS/Renderers/HW/GSTextureReplacements.cpp
 @@ -337,9 +337,19 @@ std::string GSTextureReplacements::GetDumpFilename(const TextureName& name, u32
@@ -615,13 +818,25 @@ index 77a28df..6271cd5 100644
  	if (s_current_serial == new_serial)
  		return;
  
-@@ -447,8 +457,32 @@ void GSTextureReplacements::ReloadReplacementMap()
+@@ -447,8 +457,51 @@ void GSTextureReplacements::ReloadReplacementMap()
  	if (files.empty())
  		return;
  
 +	// Shadow of Rome: mod packs are folders inside replacements (hud, characters, weapons...). A folder whose name
 +	// starts with '_' is turned off: nothing in it (or under it) is loaded. movies\ holds HD films, not textures.
-+	const auto turned_off = [&replacement_dir](const std::string& path) {
++	// A folder named 0-wide-<W>x<H> (menu backgrounds widened for one screen shape, mods/review/wide_background.py)
++	// loads only when the game runs at that shape (SOR_WIDESCREEN from the launcher: 1 16:9, 2 21:9, 3 32:9; 0 or
++	// none 4:3, which loads none of them): on another shape its picture would put the 4:3 menu squeezed in the middle.
++	const char* sor_wide_env = std::getenv("SOR_WIDESCREEN");
++	const char sor_wide = sor_wide_env ? sor_wide_env[0] : '0';
++	const char* sor_wide_pack = sor_wide == '1' ? "0-wide-16x9" : sor_wide == '2' ? "0-wide-21x9" : sor_wide == '3' ? "0-wide-32x9" : "";
++	// A folder named 0-lang-<xx> holds the pictures of a translated disc that has the European serial, so this same
++	// folder (the Russian one: 0-lang-ru): loaded only when the launcher says that disc is playing (SORGS_LANG=ru), and
++	// its pictures win over the same names elsewhere (the language screen's flags are the same picture on both discs:
++	// on the Russian disc the English flag becomes the Russian one).
++	const char* sor_lang_env = std::getenv("SORGS_LANG");
++	const std::string sor_lang_pack = std::string("0-lang-") + ((sor_lang_env && *sor_lang_env) ? sor_lang_env : "none");
++	const auto turned_off = [&replacement_dir, sor_wide_pack, &sor_lang_pack](const std::string& path) {
 +		if (path.size() <= replacement_dir.size())
 +			return false;
 +		std::string_view rel(path);
@@ -636,6 +851,13 @@ index 77a28df..6271cd5 100644
 +				break; // the last part is the file's own name
 +			if (rel[start] == '_')
 +				return true;
++			const std::string_view part = rel.substr(start, end - start);
++			if (part.size() > 7 && StringUtil::compareNoCase(part.substr(0, 7), "0-wide-") &&
++				!StringUtil::compareNoCase(part, sor_wide_pack))
++				return true;
++			if (part.size() > 7 && StringUtil::compareNoCase(part.substr(0, 7), "0-lang-") &&
++				!StringUtil::compareNoCase(part, sor_lang_pack))
++				return true;
 +			start = end;
 +		}
 +		return false;
@@ -648,6 +870,18 @@ index 77a28df..6271cd5 100644
  		// file format we can handle?
  		const char* filename = Path::GetFileName(fd.FileName).data(); // GetFileName takes a substring from the end, so the null terminator is preserved
  		std::string_view ext = Path::GetExtension(filename);
+@@ -476,7 +529,11 @@ void GSTextureReplacements::ReloadReplacementMap()
+ 
+ 		// parse the name if it's valid
+ 		if (std::optional<TextureName> name = ParseReplacementName(filename))
++		{
++			if (fd.FileName.find("0-lang-", replacement_dir.size()) != std::string::npos)
++				s_replacement_texture_filenames.erase(*name);   // the disc's language pack wins (see turned_off)
+ 			AddReplacementTexture(*name, filename, std::move(fd.FileName));
++		}
+ 	}
+ 
+ 	if (!s_replacement_texture_filenames.empty())
 diff --git a/pcsx2/GS/SorGsTimes.h b/pcsx2/GS/SorGsTimes.h
 new file mode 100644
 index 0000000..0a5f2e6

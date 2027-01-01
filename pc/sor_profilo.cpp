@@ -157,7 +157,8 @@ void sorProfiloAvvia()
             return;
         g_leggero = true;
     }
-    g_acceso.store(true);
+    if (g_acceso.exchange(true)) // already on (called again after the start screen, whose TIMINGS may turn it on)
+        return;
     std::thread(giro).detach();
 }
 
@@ -359,31 +360,12 @@ void sorSchermoIntero(void *finestra)
     pieno = !pieno;
 }
 
-// sor: the window icon = the launcher's icon (the gold coin). Read from ShadowOfRome.exe next to sor.exe, so
-// there is no extra file; if the launcher is not there the window keeps the default icon.
-static BOOL CALLBACK sorPrimaIcona(HMODULE, LPCWSTR, LPWSTR nome, LONG_PTR dove)
-{
-    *(LPWSTR *)dove = nome;
-    return FALSE;
-}
+// sor: the window icon = the gold coin inside this same exe (sor.rc, 1 ICON). Until 2.9.5 it came from the launcher.
 void sorIcona(void *finestra)
 {
-    wchar_t p[MAX_PATH];
-    DWORD n = GetModuleFileNameW(nullptr, p, MAX_PATH);
-    if (!n || n >= MAX_PATH) return;
-    wchar_t *b = wcsrchr(p, (wchar_t)92); // the last backslash
-    if (!b || (b - p) + 18 >= MAX_PATH) return;
-    wcscpy(b + 1, L"ShadowOfRome.exe");
-    HMODULE m = LoadLibraryExW(p, nullptr, LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE);
-    if (!m) return;
-    LPWSTR nome = nullptr;
-    EnumResourceNamesW(m, MAKEINTRESOURCEW(14) /* RT_GROUP_ICON */, sorPrimaIcona, (LONG_PTR)&nome);
-    if (nome)
-    {
-        HICON grande = (HICON)LoadImageW(m, nome, IMAGE_ICON, GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), 0);
-        HICON piccola = (HICON)LoadImageW(m, nome, IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0);
-        if (grande) SendMessageW((HWND)finestra, WM_SETICON, ICON_BIG, (LPARAM)grande);
-        if (piccola) SendMessageW((HWND)finestra, WM_SETICON, ICON_SMALL, (LPARAM)piccola);
-    }
-    // the icons stay in use by the window: the module is not freed.
+    HMODULE m = GetModuleHandleW(nullptr);
+    HICON grande = (HICON)LoadImageW(m, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), 0);
+    HICON piccola = (HICON)LoadImageW(m, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0);
+    if (grande) SendMessageW((HWND)finestra, WM_SETICON, ICON_BIG, (LPARAM)grande);
+    if (piccola) SendMessageW((HWND)finestra, WM_SETICON, ICON_SMALL, (LPARAM)piccola);
 }

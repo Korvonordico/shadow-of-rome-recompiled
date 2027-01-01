@@ -22,14 +22,18 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <map>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 
 extern std::atomic<uint64_t> g_sorContaPad;     // Stubs/Pad.cpp
 extern std::atomic<uint64_t> g_sorContaPresent; // ps2_runtime.cpp
 extern std::atomic<bool> g_sorFotoSubito;       // ps2_runtime.cpp
+extern std::atomic<bool> g_sorScattoChiesto;   // sor_foto.cpp: "scatto"
+extern std::atomic<bool> g_sorOsdChiesto;      // gs_pcsx2_mirror.cpp: "osd"
 extern std::atomic<int> g_sorGpuFotoRaffica;    // gs_pcsx2_mirror.cpp: "gpufoto N"
 void sorGpuMirrorClose();                       // gs_pcsx2_mirror.cpp
 extern uint64_t g_sorGsTipi[10], g_sorGsTipiUs[10], g_sorTrasferimenti[2], g_sorEeFermoUs, g_sorEeRitmoUs;
@@ -60,7 +64,7 @@ namespace
     // Codici dei tasti di raylib (raylib.h non puo' stare insieme a windows.h).
     const Tasto kTasti[] = {
         {"su", 265}, {"giu", 264}, {"sx", 263}, {"dx", 262}, {"w", 87}, {"a", 65}, {"s", 83}, {"d", 68},
-        {"i", 73}, {"j", 74}, {"k", 75}, {"l", 76}, {"x", 88}, {"spazio", 32}, {"c", 67}, {"esc", 256},
+        {"i", 73}, {"j", 74}, {"k", 75}, {"l", 76}, {"x", 88}, {"spazio", 32}, {"c", 67}, {"esc", 256}, {"canc", 261}, {"indietro", 259},
         {"z", 90}, {"v", 86}, {"q", 81}, {"e", 69}, {"lshift", 340}, {"rshift", 344}, {"lctrl", 341}, {"rctrl", 345},
         {"invio", 257}, {"tab", 258}, {"f", 70}, {"o", 79},
         // the debug tools' keys (F4/F5 quick save, F7 wireframe, F8 free camera...), for testing them hidden
@@ -72,6 +76,9 @@ namespace
     PS2Runtime *g_rt = nullptr;
     std::atomic<bool> g_telecomando{false};
     std::mutex g_mutex;
+    std::atomic<bool> g_menuAperto{false}; // the start screen is up: "k" goes there (sor_menutasti.h)
+    std::deque<int> g_menuCoda;
+    int g_menuTasto = 0;
     std::map<int, uint64_t> g_premuti; // fino a quale lettura del pad (tempo del gioco, non dell'orologio)
 
     void leggiComandi(const std::string &file)
@@ -107,7 +114,10 @@ namespace
                         if (!std::strcmp(t.nome, nome))
                         {
                             std::lock_guard<std::mutex> lock(g_mutex);
-                            g_premuti[t.codice] = g_sorContaPad.load(std::memory_order_relaxed) + static_cast<uint64_t>(std::max(ms, 20)) / 20u;
+                            if (g_menuAperto.load())
+                                g_menuCoda.push_back(t.codice);
+                            else
+                                g_premuti[t.codice] = g_sorContaPad.load(std::memory_order_relaxed) + static_cast<uint64_t>(std::max(ms, 20)) / 20u;
                             trovato = true;
                         }
                     std::printf("[sor] telecomando: tasto %s %d ms%s\n", nome, ms, trovato ? "" : " SCONOSCIUTO");
@@ -165,6 +175,20 @@ namespace
                     g_sorGpuFotoRaffica.store(n);
                     std::printf("[sor] telecomando: gpufoto %d\n", n);
                     std::fflush(stdout);
+                }
+                else if (campi >= 1 && !std::strcmp(cmd, "scatto"))
+                {
+                    // scatto: the photo key (F12), as if pressed (pc/sor_foto.cpp)
+                    std::lock_guard<std::mutex> lock(g_mutex);
+                    if (g_menuAperto.load())
+                        g_menuCoda.push_back(0); // capture after preceding keys, one request per frame
+                    else
+                        g_sorScattoChiesto.store(true);
+                }
+                else if (campi >= 1 && !std::strcmp(cmd, "osd"))
+                {
+                    // osd: the OSD key (F6), as if pressed (gs_pcsx2_mirror.cpp sorGpuOsdKey)
+                    g_sorOsdChiesto.store(true);
                 }
                 else if (campi >= 1 && !std::strcmp(cmd, "gstutti"))
                 {
@@ -360,6 +384,27 @@ namespace
 
 // Chiamata da ps2_pad.cpp: vero se il telecomando tiene premuto quel tasto.
 bool sorTelecomandoAcceso() { return g_telecomando.load(); }
+// The start screen in a hidden test (sor_menutasti.h).
+bool sorMenuProva()
+{
+    static const bool on = [] { const char *e = std::getenv("SOR_MENU_TEST"); return e && *e == '1' && std::getenv("SOR_TELECOMANDO"); }();
+    return on;
+}
+void sorMenuProvaAperto(bool on) { g_menuAperto.store(on && sorMenuProva()); }
+bool sorMenuProvaGiro()
+{
+    if (!sorMenuProva())
+        return false;
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_menuTasto = 0;
+    if (g_menuCoda.empty())
+        return false;
+    g_menuTasto = g_menuCoda.front();
+    g_menuCoda.pop_front();
+    return g_menuTasto == 0;
+}
+bool sorMenuProvaTasto(int key) { return g_menuTasto != 0 && g_menuTasto == key; }
+int sorMenuProvaPrendi() { return std::exchange(g_menuTasto, 0); }
 bool sorTastoIniettato(int codice)
 {
     std::lock_guard<std::mutex> lock(g_mutex);

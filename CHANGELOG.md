@@ -2,6 +2,50 @@
 
 Version numbers count the big steps of the port.
 
+## 2.9.6 (1 January 2027)
+
+**Picture**
+
+- **Wide screens (16:9 and 21:9): pictures and writing keep their shape.** The life bar, the weapons, the buttons and the crowd's gauge keep their shape, each held to its side. So do explanations, talks, story and chapter pages, the maps, the pause menu, load and save, the shop, the results, Game Over, the mini games and NOW LOADING. Full pages fade to black at the sides.
+- **New letters in every language of the European disc and in the American one:** texts in Philosopher, dark brown with a light shadow on paper; titles, menus and numbers in Cinzel; special hits, weapons and objects in Cardo. White words over the picture have a thin black edge.
+- **Sharper HUD, menus and paper,** made 4 times bigger from your own disc by a small neural network (Real-ESRGAN), once, at the first START. Same drawing, same colours.
+- **Fixed: dotted light lines on the ground and on rocks** above 1x, the known problem of 2.9.5.
+- **Dark places are easier to read:** the forest, houses, caves, streets, shops and arenas, each with its own light.
+- **POST EFFECTS on CLEAN keeps** the torches' glow, the heat, the sun and its lens flare where the game has them, and the haze over the far side of the Circus Maximus.
+- **New skies** in many places, from free photographs. The game's own come back if you rename `textures\new-skies`.
+- New PlayStation buttons in colour, a sharp coin beside the money, a metal frame for the bar under the things on the ground.
+
+**Playing**
+
+- **New lock-on marker:** a small dot instead of four yellow wedges, white, yellow, orange or red with the enemy's life. Four short lines flash on every hit, red on the last one. The original game keeps its marker off by default: now it is on from the start. A choice already in your save still wins. Soon after an enemy dies, the lock lets the body go and, if you keep holding, switches to another enemy in reach: the original game stayed on the body longer. While you hold the lock, the mouse wheel or the right stick (left or right) changes enemy. Locking on picks whoever is nearest to the middle of the screen, statues and birds too, and never somebody you cannot see. With a controller the camera stays on the enemy you lock, turns to the next one, and is free again when you let go. The hit lines also show without locking on, in the middle of the screen, when your blow hurts somebody or a statue (SETTINGS > CONTROLS > HIT MARKER).
+- **CONTROLS > CAMERA:** FREE (the default: you turn it everywhere, with the mouse and the controller), MIXED (free with the mouse only) or ORIGINAL (the game's own fixed views). The mouse turns the view directly, even with your back to a wall, on ladders, and in the fights with Arcanus and the elephant. With an enemy locked, the camera turns by itself to keep him in view, as on the PS2: with the mouse camera of the versions before, it stayed behind (reported in issue 9 and on YouTube).
+- **The chariot race:** the mouse turns the view all around the chariot, and the steering stays the same wherever you look. On wide screens the life bars stay on the left, the map and the laps on the right, in their own shape.
+- **New starting keys:** Square on Q, R1 (lock on) on the right mouse button, R2 on Left Ctrl, L3 on V; Circle on F, Triangle on Space and L1 on E as before. A `launcher.ini` you already have keeps its own keys.
+- **Vibration:** PS4 controllers with a cable, and Xbox controllers (not tried on a real one yet). Over Bluetooth, and for PS5 ones, through Steam or DS4Windows.
+- Q and E turn the pages in ART GALLERY and SALVOS.
+- **F12** takes a picture into `photos`; **F6** shows or hides the frame counter, now off at the first start.
+
+**Program**
+
+- **The start screen is inside the game:** double-click `sor.exe`. There is no separate launcher any more.
+- **INSTALL** copies the whole disc into a folder you pick, and the `.iso` is no longer needed; **VERIFY** checks it.
+- **OPTIONS > SAVES:** a copy at every START, PUT BACK, FROM AN OLD FOLDER, FROM PCSX2.
+- **OPTIONS > REPORT A PROBLEM** makes a zip with the logs on your desktop and opens the issue page.
+- **MODS:** the game's pictures 4 times bigger, sorted by kind, and its letters, ready to be changed.
+- **SETTINGS > GRAPHICS** shows pictures taken in the game for RESOLUTION, SCREEN, POST EFFECTS and FIELD OF VIEW. The OSD row is now called FPS COUNTER.
+- New starting settings: 6x, in a window, ReShade off, TOGGLE off, music and effects at 3 of 10.
+
+**Fixed**
+
+- With Vulkan, the picture shrank into a corner or turned black after minimizing.
+- The game did not start from folders with some letters in their name (accents, Cyrillic, Japanese).
+- FRAME RATE 50.
+- With the mouse camera, a direction you were holding could turn the other way on balconies and ledges.
+- With some keyboards and a controller that is not an Xbox one, the window took 40 seconds to open.
+- A possible freeze while the game moved from one area to another.
+- Subtitles are centred, line by line.
+- The screen flashed pink before the first picture.
+
 ## 2.9.5 (18 November 2026)
 
 - **New: GRAPHICS > POST EFFECTS** (the VIGNETTE row with a third choice), **on CLEAN by default.** CLEAN: the game's full-screen filters (blur, depth of field, glow, bloom, the pale fog, grain, colour wash) are no longer drawn. Unlike the PCSX2 patch it comes from, the water, the fades between scenes and the dim fog of forests, rivers and caves stay (without it those places turn almost black). NO GRAIN is the old VIGNETTE OFF, ORIGINAL the game as on the PS2; if you had VIGNETTE on, you keep ORIGINAL. Thanks to [@Gabominated](https://github.com/Gabominated) for the idea, from the "Disable Post-Processing Effects" patch for PCSX2, and for the permission to use it ([Gabominated/PCSX2#36](https://github.com/Gabominated/PCSX2/issues/36)).
@@ -60,7 +104,7 @@ Fixes from the tests of [@n0l4n666](https://github.com/n0l4n666) (thanks!).
 
 ## 2.8 (10 November 2026)
 
-- **The Russian translation of the European disc is accepted.** Compared byte by byte, its `SLES_529.50` differs from the European one in 917 bytes, all in `Sector0_list` (where each file sits in `IMAGE0.IMG`, rebuilt with the Russian texts); the code is the same, and `IMAGE1.IMG` and `IMAGE2.IMG` too. The game reads those lists from the ELF at run time, so `sor.exe` works with them. The launcher now accepts an ELF whose SHA-1, with `Sector0_list` to `Sector2_list` (0x45B1A0-0x45C7B0) zeroed, matches the European one. Checked: the Russian and the European disc read, another game refused; the Russian disc played by hand for a while. Asked for by [@Luger-git](https://github.com/Luger-git) in #5.
+- **The Russian translation of the European disc is accepted.** Compared byte by byte, its `SLES_529.50` differs from the European one in 917 bytes, all in `Sector0_list` (where each file sits in `IMAGE0.IMG`, rebuilt with the Russian texts); the code is the same, and `IMAGE1.IMG` and `IMAGE2.IMG` too. The game reads those lists from the ELF at run time, so `sor.exe` works with them. The launcher now accepts an ELF whose SHA-1, with `Sector0_list` to `Sector2_list` (0x45B1A0-0x45C7B0) zeroed, matches the European one. Checked: the Russian and the European disc read, another game refused; the Russian disc played by hand for a while. Asked for in #5.
 
 ## 2.7 (10 November 2026)
 

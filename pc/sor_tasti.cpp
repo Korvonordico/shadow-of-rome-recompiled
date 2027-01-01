@@ -18,7 +18,7 @@
 // Missing, unknown or refused entries keep the game's own mapping (kAzioni, = the launcher's KeyDefaults). The
 // launcher's RESET (since 2.9.5) gives the author's starting keys instead (Launcher.cs KeyStart: circle F, triangle
 // Space, L1 E, R2 V, L3 Z), which it passes here in SOR_KEYS like any other changed key.
-// Refused keys (the launcher refuses them too): F1 F2 ReShade, F3 drawing dump, F4 F5 quick save, F6 VU1 exact check, F7 wireframe, F8 free camera, F9 black box, F10 actor list, F11 full screen, F12 engine panel,
+// Refused keys (the launcher refuses them too): F1 F2 ReShade, F3 drawing dump, F4 F5 quick save, F6 OSD on and off (Shift+F6 VU1 exact check), F7 wireframe, F8 free camera, F9 black box, F10 actor list, F11 full screen, F12 engine panel,
 // 1-9 free camera points, Alt (Alt+Enter is full screen), the Windows keys.
 //
 // How it adds up with the other CONTROLS options:
@@ -54,6 +54,9 @@ bool sorTelecomandoAcceso();
 bool sorTastoIniettato(int codice);
 // pc/sor_mouse.cpp: mouse input i (0-6, kTopo's order) counts as held down now.
 bool sorMouseTastoGiu(int i);
+bool sorAgganciato(); // pc/sor_mouse.cpp: an enemy is locked
+bool sorMenuPageOn(); // main_sor.cpp: a menu page of the game is on screen
+bool sorMapPageOn();  // main_sor.cpp: the map opened while playing
 
 namespace
 {
@@ -200,7 +203,7 @@ namespace
             {
                 if (t.codice == KEY_F1 || t.codice == KEY_F2 || t.codice == KEY_F3 || t.codice == KEY_F4 || t.codice == KEY_F5 || t.codice == KEY_F6 || t.codice == KEY_F7 || t.codice == KEY_F8 || t.codice == KEY_F9 || t.codice == KEY_F10 || t.codice == KEY_F11 || t.codice == KEY_F12)
                 {
-                    *perche = "kept for F1 F2 ReShade, F3 drawing dump, F4 F5 quick save, F6 VU1 exact check, F7 wireframe, F8 free camera, F9 black box, F10 actor list, F11 full screen, F12 engine panel";
+                    *perche = "kept for F1 F2 ReShade, F3 drawing dump, F4 F5 quick save, F6 OSD on and off (Shift+F6 VU1 exact check), F7 wireframe, F8 free camera, F9 black box, F10 actor list, F11 full screen, F12 photo (engine panel in DEBUG)";
                     return -1;
                 }
                 if (t.codice == KEY_LEFT_ALT || t.codice == KEY_RIGHT_ALT)
@@ -468,14 +471,6 @@ namespace
         return codice >= kTopoBase ? sorMouseTastoGiu(codice - kTopoBase) : IsKeyDown(codice);
     }
 
-    bool unoGiu(const std::vector<int> &codici)
-    {
-        for (int c : codici)
-            if (tastoGiu(c))
-                return true;
-        return false;
-    }
-
     // Built once, on the first use (game thread or window thread: a function-local static is safe for both).
     const Mappa &mappa()
     {
@@ -500,10 +495,14 @@ bool sorTastoDiUnAzione(int codice)
 // 0-6) does an action; 0 = the mouse's buttons and wheel are not read at all.
 unsigned sorTastiMouseUsati()
 {
-    return mappa().topo;
+    // the wheel is read too when no action has it: it passes from one locked enemy to the next (sorTastiLeggi)
+    const unsigned t = mappa().topo;
+    return t ? t | 0x60u : 0u;
 }
 
 // btns: the PS2 buttons, 1 = up (a pressed button clears its bit); data[4..7]: right x, right y, left x, left y (0x80 = rest).
+void sorMousePadUsed(); // pc/sor_mouse.cpp: with the controller in hand the places keep their own cameras
+
 void sorTastiLeggi(bool useGamepad, int gamepad, uint16_t &btns, uint8_t *data)
 {
     const Mappa &m = mappa();
@@ -532,6 +531,8 @@ void sorTastiLeggi(bool useGamepad, int gamepad, uint16_t &btns, uint8_t *data)
         }
         float rx = m.invX * GetGamepadAxisMovement(gamepad, GAMEPAD_AXIS_RIGHT_X);
         float ry = m.invY * GetGamepadAxisMovement(gamepad, GAMEPAD_AXIS_RIGHT_Y);
+        if (btns != 0xFFFFu || std::max({std::fabs(lx), std::fabs(ly), std::fabs(rx), std::fabs(ry)}) > 0.35f)
+            sorMousePadUsed();
         data[6] = static_cast<uint8_t>(128 + lx * 127);
         data[7] = static_cast<uint8_t>(128 + ly * 127);
         data[4] = static_cast<uint8_t>(128 + rx * 127);
@@ -540,9 +541,27 @@ void sorTastiLeggi(bool useGamepad, int gamepad, uint16_t &btns, uint8_t *data)
 
     // the keyboard always counts, even with a controller connected
     bool giu[A_COUNT];
+    // On the game's menu pages (SALVOS, ART GALLERY...) Q and E are L1 and R1, the page before and the next, as in the
+    // start screen; whatever they do while playing waits (the author, 25/12/2026: with his keys Q is square, E is L1).
+    // A key he gave to cross or circle keeps confirming and going back there.
+    const auto libero = [&m](int k) {
+        for (int i : {static_cast<int>(A_CROSS), static_cast<int>(A_CIRCLE)})
+            for (int c : m.tasti[i])
+                if (c == k)
+                    return false;
+        return true;
+    };
+    const bool pagina = sorMenuPageOn() && !sorMapPageOn(), qPagina = pagina && libero(KEY_Q), ePagina = pagina && libero(KEY_E);
+    const bool qGiu = qPagina && tastoGiu(KEY_Q), eGiu = ePagina && tastoGiu(KEY_E);
+    if (qGiu)
+        btns &= static_cast<uint16_t>(~PAD_L1);
+    if (eGiu)
+        btns &= static_cast<uint16_t>(~PAD_R1);
     for (int i = 0; i < A_COUNT; ++i)
     {
-        giu[i] = unoGiu(m.tasti[i]);
+        giu[i] = false;
+        for (int c : m.tasti[i])
+            giu[i] = giu[i] || (!((qPagina && c == KEY_Q) || (ePagina && c == KEY_E)) && tastoGiu(c));
         if (giu[i] && i < kBottoni)
             btns &= static_cast<uint16_t>(~kAzioni[i].bit);
     }
@@ -566,6 +585,12 @@ void sorTastiLeggi(bool useGamepad, int gamepad, uint16_t &btns, uint8_t *data)
         data[7] = asse(ly, quanto);
     if (const int v = verso(giu[A_CAMERA_LEFT], giu[A_CAMERA_RIGHT]))
         data[4] = asse(v, 1.0f);
+    // With an enemy locked the game passes to the next one on that side when the right stick is pushed left or right.
+    // The mouse had nothing for it: a notch of the wheel does it, up = left, down = right (1/1/2027, the author), unless
+    // the wheel is a key of an action.
+    if (m.topo && !(m.topo & 0x60u) && !sorTelecomandoAcceso() && sorAgganciato())
+        if (const int v = verso(sorMouseTastoGiu(5), sorMouseTastoGiu(6)))
+            data[4] = asse(v, 1.0f);
     if (const int v = verso(giu[A_CAMERA_UP], giu[A_CAMERA_DOWN]))
         data[5] = asse(v, 1.0f);
 

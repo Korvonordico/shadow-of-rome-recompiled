@@ -21,6 +21,7 @@
 #include "ps2_runtime_macros.h"
 #include "raylib.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -35,6 +36,14 @@
 #include <vector>
 #include "sor_indirizzi.h" // SA(): the game's addresses, European or American build
 
+// Windows, without windows.h (it clashes with raylib's names): to find sor-gs.dll's sorgs_lockcolour
+extern "C" __declspec(dllimport) void *__stdcall GetModuleHandleA(const char *name);
+extern "C" __declspec(dllimport) void *__stdcall GetProcAddress(void *module, const char *name);
+
+void sorMarkerBegin();
+bool sorFromCentre(float x, float y, float z, float &off); // pc/sor_mouse.cpp: on the screen? how far from its middle
+void sorMarkerEnd(uint8_t *, R5900Context *, PS2Runtime *, uint32_t, bool);
+void sorMarkerCentre(uint8_t *, R5900Context *, PS2Runtime *, uint32_t); // main_sor.cpp
 bool sorTelecomandoAcceso(); // pc/sor_prove.cpp: the test remote control holds the keys
 bool sorTastoIniettato(int codice);
 
@@ -55,6 +64,27 @@ namespace
 
     PS2Runtime::RecompiledFunction g_swap = nullptr;
     bool g_prev = false;
+
+    // Lock-on dot colour (25/11/2026, the author: white; yellow for a moment when you hit the one you aim at; red when
+    // it dies, «perché spesso il nemico cade ma non capisci se è morto»). Lock_on_cursor_disp(classCHARACTER *) draws
+    // the lock-on marker for the character it is given (a0): its life is +0x382. Each frame (wbuf_swap) the colour
+    // goes to sor-gs.dll (sorgs_lockcolour), which paints the dot (GSState::FlushPrim). SOR_LOCKCOLOUR=0: always white.
+    const uint32_t kLockDisp = SA(0x1FDAB0u); // Lock_on_cursor_disp
+    PS2Runtime::RecompiledFunction g_lockDisp = nullptr;
+    uint32_t g_lockChar = 0;      // the character the marker was drawn for, this frame
+    uint32_t g_lockSeenChar = 0;  // and the last one (kept a moment after the marker goes)
+    int g_lockAge = 1000;         // frames since the marker was last drawn
+    int16_t g_lockLife = 0;       // its life last frame
+    int g_hitFrames = 0;          // yellow for these frames more
+    const int kKillFrames = 27;   // the killing hit's marker: under half a second, spreading out (the author, 25/11)
+    uint32_t g_markerColour = 0xFFFFFFu;
+    void lockDisp(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
+    {
+        g_lockChar = GPR_U32(ctx, 4);
+        sorMarkerBegin();
+        g_lockDisp(rdram, ctx, rt);
+        sorMarkerEnd(rdram, ctx, rt, g_markerColour, true);
+    }
 
     struct Actor
     {
@@ -485,8 +515,240 @@ namespace
         return env;
     }
 
+    void lockColour(uint8_t *rdram)
+    {
+        static const bool off = std::getenv("SOR_LOCKCOLOUR") && std::getenv("SOR_LOCKCOLOUR")[0] == '0';
+        using SetFn = void (*)(unsigned int);
+        static SetFn set = nullptr;
+        static int tries = 0;
+        if (!set && tries < 600 && ++tries % 60 == 1)
+        {
+            void *dll = GetModuleHandleA("sor-gs.dll");
+            if (dll)
+                set = reinterpret_cast<SetFn>(GetProcAddress(dll, "sorgs_lockcolour"));
+        }
+        if (off)
+            return;
+        const uint32_t ch = g_lockChar;
+        g_lockChar = 0;
+        if (ch)
+        {
+            const int16_t life = rd16(rdram, ch + 0x382);
+            if (ch != g_lockSeenChar)
+                g_hitFrames = 0;
+            else if (life < g_lockLife)
+                g_hitFrames = life <= 0 ? kKillFrames : 12;   // a fifth of a second; the killing hit longer
+            g_lockSeenChar = ch;
+            g_lockLife = life;
+            g_lockAge = 0;
+        }
+        else if (g_lockAge < 1000)
+            g_lockAge++;
+        unsigned int rgb = 0xFFFFFFu;                       // full life: white
+        if (g_lockSeenChar)
+        {
+            // the dot's colour by the life left: white, yellow, orange, red (25/11/2026, the author: «dal bianco vita
+            // piena al rosso vita zero»); max life at +0x380
+            const int16_t maxLife = rd16(rdram, g_lockSeenChar + 0x380);
+            float f = maxLife > 0 ? (float)g_lockLife / (float)maxLife : 1.0f;
+            f = f < 0.0f ? 0.0f : f > 1.0f ? 1.0f : f;
+            static const float stops[4][4] = {
+                {0.0f, 255, 32, 32}, {0.35f, 255, 140, 20}, {0.7f, 255, 230, 40}, {1.0f, 255, 255, 255}};
+            int i = 0;
+            while (i < 2 && f > stops[i + 1][0])
+                i++;
+            const float t = (f - stops[i][0]) / (stops[i + 1][0] - stops[i][0]);
+            unsigned int c[3];
+            for (int k = 0; k < 3; k++)
+                c[k] = (unsigned int)(stops[i][k + 1] + (stops[i + 1][k + 1] - stops[i][k + 1]) * t + 0.5f);
+            rgb = (c[0] << 16) | (c[1] << 8) | c[2];
+        }
+        if (g_hitFrames > 0)
+        {
+            rgb |= 1u << 24;                                // the hit marker's lines (white)
+            if (g_lockLife <= 0)   // the killing hit: red lines that spread out (bits 26..31: frames since it began)
+                rgb |= (1u << 25) | ((unsigned int)(kKillFrames - g_hitFrames) << 26);
+            g_hitFrames--;
+        }
+        g_markerColour = rgb;
+        if (set) set(rgb);
+    }
+
+    // The hit marker without the lock-on (1/1/2027, the author: «quando io non miro ... appare l'hitmarker ... senza il pallino
+    // ... al centro dello schermo ... solo se colpisci qualcosa di vivo», and the statues): the same four lines in the middle
+    // of the screen when the player's blow takes life from somebody, red and wider when it kills. People, animals and
+    // the statues are all EMNPC: Emnpc_damage_result_check (a0 = who is hit) takes their life, +0x474 / +0x478 = who hit
+    // (the weapon or its owner). Boxes, doors and walls are another class: nothing for them. CONTROLS > HIT MARKER.
+    const uint32_t kDamage = SA(0x24B590u), kCockpit = SA(0x20C230u); // classCOCKPIT::entry, the HUD, once a frame
+    PS2Runtime::RecompiledFunction g_damage = nullptr, g_cockpit = nullptr;
+    int g_freeFrames = 0;
+    bool g_freeKill = false;
+    uint32_t playerNow(uint8_t *rdram)
+    {
+        const uint32_t node = rd32(rdram, kWorkMan), p = okPtr(node) ? rd32(rdram, node + 4u) : 0;
+        return okPtr(p) ? p : 0;
+    }
+    void damageCheck(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
+    {
+        const uint32_t who = ctx->pc == kDamage ? GPR_U32(ctx, 4) : 0;
+        const int before = okPtr(who) ? rd16(rdram, who + 0x382u) : 0;
+        g_damage(rdram, ctx, rt);
+        if (before <= 0)
+            return;
+        const int after = rd16(rdram, who + 0x382u);
+        const uint32_t p = playerNow(rdram);
+        if (after >= before || !p || (rd32(rdram, who + 0x478u) != p && rd32(rdram, who + 0x474u) != p))
+            return;
+        if (after > 0 && g_freeKill && g_freeFrames > 0)
+            return; // a kill in the same blow stays on screen
+        g_freeKill = after <= 0;
+        g_freeFrames = g_freeKill ? kKillFrames : 12;
+        static int told = 0;
+        if (told++ < 40)
+        {
+            std::printf("[sor] hit marker: %08x type %02x life %d -> %d%s\n", who, at(rdram, who)[2], before, after,
+                        rd32(rdram, p + 0x6D8u) ? " (locked on: the dot shows it)" : "");
+            std::fflush(stdout);
+        }
+    }
+    void cockpitEntry(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
+    {
+        const bool mine = ctx->pc == kCockpit;
+        g_cockpit(rdram, ctx, rt);
+        if (!mine || g_freeFrames <= 0)
+            return;
+        const uint32_t p = playerNow(rdram);
+        if (p && !rd32(rdram, p + 0x6D8u))
+            sorMarkerCentre(rdram, ctx, rt, 0xFFFFFFu | (1u << 24) |
+                            (g_freeKill ? (1u << 25) | ((uint32_t)(kKillFrames - g_freeFrames) << 26) : 0u));
+        --g_freeFrames;
+    }
+
+    // A dead enemy lets the lock-on go (31/12/2026, the author: «diventa rosso, fa vedere l'hit di morte e dopo tipo un
+    // secondo si stacca»). The game keeps the lock on a body as long as the key is held and the body is there.
+    // lockon_check_manual(manager, player, target now) gives the target of this step: after kDeadSteps steps on a dead
+    // one it is called with no target and with the dead out of its list, so it finds a living enemy or none.
+    // Only characters with a life of their own (+0x380 above 0): what is locked without one stays as it was.
+    // The list: manager + 8 + 512 * the byte at +2, entries {used, work}; work +2 flags (bit 0: can be locked), +4 whose
+    // it is. SOR_LOCK_DEAD=0: as the game does.
+    const uint32_t kLockManual = SA(0x175DC0u);
+    PS2Runtime::RecompiledFunction g_lockManual = nullptr;
+    // half a second (1/1/2027, the author: the red marker of death, which takes 27, and «subito dopo sparisce»); with the
+    // key still held the game then takes the nearest living one by itself
+    const int kDeadSteps = 30;
+    bool deadBody(uint8_t *rdram, uint32_t c)
+    {
+        return okPtr(c) && at(rdram, c)[1] <= 2 && rd16(rdram, c + 0x380) > 0 && rd16(rdram, c + 0x382) <= 0;
+    }
+    void lockManual(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
+    {
+        static uint32_t body = 0;
+        static int steps = 0;
+        if (ctx->pc != kLockManual)
+            return g_lockManual(rdram, ctx, rt);
+        const uint32_t man = GPR_U32(ctx, 4), player = GPR_U32(ctx, 5), target = GPR_U32(ctx, 6);
+        // The game asks this every frame, lock-on key or not, and its moves use the answer: climbing on who lies on the
+        // ground (Pl_attack_ck_cmd_sitatuki) and the grabs (Pl_attack_ck_cmd_hold) want the NEAREST one (1/1/2027,
+        // the author: circle no longer took who was on the ground). So the rules below only while he locks on
+        // (mCondition bit 0x4000000, the one that makes the answer the locked target).
+        if (!okPtr(player) || !(rd32(rdram, player + 0x20u) & 0x4000000u))
+        {
+            body = 0, steps = 0;
+            return g_lockManual(rdram, ctx, rt);
+        }
+        if (!deadBody(rdram, target))
+            body = 0, steps = 0;
+        else if (target != body)
+            body = target, steps = 0;
+        else if (steps < kDeadSteps && ++steps == kDeadSteps)
+        {
+            std::printf("[sor] lock-on: dead enemy %08x let go\n", target);
+            std::fflush(stdout);
+        }
+        const bool letGo = body && steps >= kDeadSteps;
+        // Who can be locked (1/1/2027, the author: «il nemico piu' vicino ... al centro dello schermo. I nemici al di fuori
+        // dello schermo non possono essere mirati ... non devi dare priorita' ai nemici vivi»). The game took the nearest in
+        // steps of 100 units, the ones fighting first, also behind him, a statue only within 200 units, and counted a height
+        // over 200 twice, so who stood high up was out of reach. Now: only who is on the screen, the one nearest to its
+        // middle first. Every other check stays the game's (it must see him: no wall between): it is asked about one at
+        // a time. SOR_LOCK_CENTRE=0, and two players on one screen: the game's own choice, only without the dead.
+        static const bool centre = [] { const char *e = std::getenv("SOR_LOCK_CENTRE"); return !(e && *e == '0'); }();
+        const bool mine = centre && at(rdram, SA(0x4BE318u))[0] != 5;
+        struct One { uint32_t work, who; float range, off; };
+        One all[64];
+        int n = 0;
+        const int which = static_cast<int8_t>(at(rdram, man)[2]);
+        if (which == 0 || which == 1)
+        {
+            const int count = std::min<int>(static_cast<int8_t>(at(rdram, man)[which]), 63);
+            for (int i = 0; i < count; ++i)
+            {
+                const uint32_t e = man + 8u + 512u * static_cast<uint32_t>(which) + 8u * static_cast<uint32_t>(i), work = rd32(rdram, e + 4);
+                if (!rd32(rdram, e) || work < 0x100000u || work >= 0x1FFFFC0u || !(at(rdram, work)[2] & 1u))
+                    continue;
+                const uint32_t who = rd32(rdram, work + 4);
+                if (who == player || !okPtr(who))
+                    continue;
+                One o{work, who, rdF(rdram, work + 0x30), 1e9f}; // off: from the middle of the screen; 1e9 = not to be locked
+                const bool held = who == target && !letGo;
+                if (!held && deadBody(rdram, who))
+                    ;
+                else if (!mine)
+                    o.off = 0.0f;
+                else
+                {
+                    const float x = rdF(rdram, work + 0x10), y = rdF(rdram, work + 0x14), z = rdF(rdram, work + 0x18);
+                    const float dx = x - rdF(rdram, player + 0x90), dy = y - rdF(rdram, player + 0x94), dz = z - rdF(rdram, player + 0x98);
+                    const bool statue = at(rdram, who)[1] == 2 && at(rdram, who)[2] == 0x0F;
+                    const float range = statue ? std::max(o.range, 3000.0f) : o.range;
+                    float off;
+                    if (held || (dx * dx + dy * dy + dz * dz < range * range && sorFromCentre(x, y, z, off)))
+                        o.off = held ? 0.0f : off;
+                }
+                all[n++] = o;
+            }
+        }
+        const R5900Context before = *ctx;
+        // the game asked with only those of the list that `see` lets through; what it answers
+        const auto ask = [&](uint32_t held, auto see) {
+            for (int i = 0; i < n; ++i)
+            {
+                const bool on = all[i].off < 1e9f && see(all[i]);
+                if (!on)
+                    at(rdram, all[i].work)[2] &= static_cast<uint8_t>(~1u);
+                else if (mine)
+                {
+                    const float far = 1e6f; // the range is checked above, height counted once
+                    std::memcpy(at(rdram, all[i].work + 0x30), &far, 4);
+                }
+            }
+            *ctx = before;
+            SET_GPR_U32(ctx, 6, held);
+            g_lockManual(rdram, ctx, rt);
+            for (int i = 0; i < n; ++i)
+            {
+                at(rdram, all[i].work)[2] |= 1u;
+                std::memcpy(at(rdram, all[i].work + 0x30), &all[i].range, 4);
+            }
+            return GPR_U32(ctx, 2);
+        };
+        const uint32_t held = letGo ? 0u : target;
+        if (!mine)
+            return void(ask(held, [](const One &) { return true; }));
+        // one is held: he stays, or the stick passes to another of those on the screen (+0x723: it just did)
+        if (held && (ask(held, [](const One &) { return true; }) == held || at(rdram, player)[0x723]))
+            return;
+        std::sort(all, all + n, [](const One &a, const One &b) { return a.off < b.off; });
+        for (int i = 0; i < n && i < 16 && all[i].off < 1e9f; ++i)
+            if (all[i].who != held && ask(0u, [&](const One &o) { return o.work == all[i].work; }))
+                return;
+        ask(0u, [](const One &) { return false; });
+    }
+
     void actorsSwap(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
     {
+        if (ctx->pc == kSwap)
+            lockColour(rdram);
         if (ctx->pc == kSwap && actorsOn() && IsWindowReady() && pressed(KEY_F10, g_prev))
             writeList(rdram);
         g_swap(rdram, ctx, rt);
@@ -504,6 +766,25 @@ void sorAttoriInstalla(PS2Runtime &rt)
         return;
     }
     rt.registerFunction(kSwap, actorsSwap);
+    g_lockDisp = rt.lookupFunction(kLockDisp);
+    if (g_lockDisp)
+        rt.registerFunction(kLockDisp, lockDisp);
+    const char *lockDead = std::getenv("SOR_LOCK_DEAD");
+    if (!(lockDead && *lockDead == '0') && (g_lockManual = rt.lookupFunction(kLockManual)))
+        rt.registerFunction(kLockManual, lockManual);
+    if (const char *free = std::getenv("SOR_HIT_MARKER"); !(free && *free == '0'))
+    {
+        g_damage = rt.lookupFunction(kDamage);
+        g_cockpit = rt.lookupFunction(kCockpit);
+        if (g_damage && g_cockpit)
+        {
+            rt.registerFunction(kDamage, damageCheck);
+            rt.registerFunction(kCockpit, cockpitEntry);
+        }
+    }
+    std::printf("[sor] hit marker without the lock-on: %s\n", g_damage && g_cockpit ? "on" : "off");
+    std::printf("[sor] lock-on lets the dead go: %s\n", g_lockManual ? "on" : "off");
+    std::printf("[sor] lock-on dot colour: %s\n", g_lockDisp ? "on" : "Lock_on_cursor_disp not found, off");
     std::printf("[sor] F10 actor list: %s\n", actorsOn() ? "on (SOR_ACTORS=1)" : "off (launcher: DEBUG, ACTOR LIST)");
     std::fflush(stdout);
 }

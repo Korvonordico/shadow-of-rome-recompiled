@@ -14,35 +14,136 @@ inline constexpr SorIndirizzo kSorIndirizziUsa[] = {
     {0x00120190u, 0x00120190u}, // after mwInit+0x1fecc (code without debug info, same code)
     {0x00120DD8u, 0x00120DD8u}, // after mwInit+0x20b14 (code without debug info, same code)
     {0x00124028u, 0x00124028u}, // after mwInit+0x23d64 (code without debug info, same code)
+    {0x001378E0u, 0x001378E0u}, // start of entry
+    {0x0013D940u, 0x0013D940u}, // start of cap_logo_trans
+    {0x0013DA70u, 0x0013DA70u}, // start of title_trans
+    {0x0013DF3Cu, 0x0013DF3Cu}, // title_trans+0x4cc (same code)
     {0x0013FB60u, 0x0013FB60u}, // start of task_move
     {0x001465B0u, 0x00146570u}, // start of make_view_matF
     {0x00146AA0u, 0x00146A60u}, // start of make_view_mat
     {0x00146C04u, 0x00146BC4u}, // make_view_mat+0x164 (same code)
     {0x00146F90u, 0x00146F50u}, // start of set
+    {0x00175DC0u, 0x00175D60u}, // start of lockon_check_manual
     {0x001E7250u, 0x001E7140u}, // start of area_init
     {0x001E757Cu, 0x001E746Cu}, // area_init+0x32c (same code)
     {0x001E7584u, 0x001E7474u}, // area_init+0x334 (same code)
     {0x001E8F50u, 0x001E8E40u}, // start of vsync_callback
     {0x001E92D0u, 0x001E91C0u}, // start of wbuf_swap
     {0x001E9430u, 0x001E9320u}, // start of init
+    {0x001FDAB0u, 0x001FD9A0u}, // start of Lock_on_cursor_disp
+    {0x00200D90u, 0x00200A10u}, // start of draw_life_gauge
+    {0x00201D9Cu, 0x00201A1Cu}, // select_cursor_disp+0x1bc (same code)
+    {0x00201E70u, 0x00201AF0u}, // select_cursor_disp+0x290 (same code)
+    {0x00201F2Cu, 0x00201BACu}, // select_cursor_disp+0x34c (same code)
+    {0x00204DC0u, 0x00204A40u}, // start of entry_arrow_icon
+    {0x00205018u, 0x00204C98u}, // entry_arrow_icon+0x258 (same code)
+    {0x00205024u, 0x00204CA4u}, // entry_arrow_icon+0x264 (same code)
+    {0x00205038u, 0x00204CB8u}, // entry_arrow_icon+0x278 (same code)
+    {0x002064F0u, 0x00206170u}, // start of entry_new_salvo_name
+    {0x00207490u, 0x00207110u}, // start of level_disp_trans
+    {0x00208AC0u, 0x002086B0u}, // start of level_disp_move
+    {0x00209880u, 0x00209450u}, // start of entry_number
+    {0x0020C230u, 0x0020BE00u}, // start of entry
+    {0x0020CDA0u, 0x0020C970u}, // start of race_mode_disp
+    {0x0020D024u, 0x0020CBF4u}, // race_mode_disp+0x284 (same code)
+    {0x0020D138u, 0x0020CD08u}, // race_mode_disp+0x398 (same code)
+    {0x0020E3F0u, 0x0020DFC0u}, // start of entry01_boss_life_gauge
+    {0x0020EED0u, 0x0020EAA0u}, // start of entry01_npc_life_gauge
+    {0x0020F400u, 0x0020EFD0u}, // start of entry00_life_gauge
+    {0x002109B8u, 0x00210588u}, // entry00_life_gauge+0x15b8 (same code)
+    {0x00210FC0u, 0x00210B90u}, // entry00_life_gauge+0x1bc0 (same code)
+    {0x00211B60u, 0x00211730u}, // start of move00_normal_gauge
+    {0x00213190u, 0x00212D60u}, // start of Num_print
+    {0x002133F0u, 0x00212FC0u}, // start of tutorial_only_check
+    {0x00215120u, 0x00214CF0u}, // start of disp_char_sub
+    {0x00215244u, 0x00214E14u}, // disp_char_sub+0x124 (same code)
+    {0x00215264u, 0x00214E34u}, // disp_char_sub+0x144 (same code)
+    {0x00215AB4u, 0x00215684u}, // disp+0x234 (same code)
+    {0x00215BE0u, 0x002157B0u}, // start of selbgcursor_disp
+    {0x0021607Cu, 0x00215C4Cu}, // selcursor_disp+0xcc (same code)
+    {0x00216150u, 0x00215D20u}, // start of button_disp
+    {0x00216290u, 0x00215E60u}, // start of font_prim_move_sub
+    {0x002164C8u, 0x00216098u}, // font_prim_move_sub+0x238 (same code)
+    {0x00216600u, 0x002161D0u}, // font_prim_move_sub+0x370 (same code)
+    {0x00216A80u, 0x00216650u}, // start of print_move_sub
+    {0x00216FB4u, 0x00216B84u}, // print_move_sub+0x534 (same code)
+    {0x00216FC4u, 0x00216B94u}, // print_move_sub+0x544 (same code)
+    {0x00216FE0u, 0x00216BB0u}, // print_move_sub+0x560 (same code)
+    {0x00217024u, 0x00216BF4u}, // print_move_sub+0x5a4 (same code)
+    {0x00217084u, 0x00216C54u}, // print_move_sub+0x604 (same code)
+    {0x002170BCu, 0x00216C8Cu}, // print_move_sub+0x63c (same code)
+    {0x002183D0u, 0x00217FA0u}, // start of mess_print
+    {0x00219580u, 0x00219150u}, // start of init
     {0x00229890u, 0x00229430u}, // start of set_mastervol
+    {0x0024B590u, 0x0024B130u}, // start of Emnpc_damage_result_check
+    {0x00263110u, 0x00262CA0u}, // start of move_type0b
+    {0x00264BE0u, 0x00264770u}, // start of move_type07
     {0x00269450u, 0x00268FE0u}, // start of move
     {0x00281E30u, 0x002819C0u}, // start of Dvd_iWakeupCmsThread
+    {0x002A0130u, 0x0029FCC0u}, // start of CPK_close_partial_decode
     {0x002E4960u, 0x002E43F0u}, // start of apply_effect
     {0x002E5460u, 0x002E4EF0u}, // start of move
     {0x002F2520u, 0x002F1FB0u}, // start of config_update
+    {0x002F26D0u, 0x002F2160u}, // start of config_reset
+    {0x002F5F30u, 0x002F59D0u}, // start of move_direct
+    {0x002F6210u, 0x002F5CB0u}, // start of move_main
     {0x002F7460u, 0x002F6F00u}, // start of set_bgm_volume
+    {0x002FB170u, 0x002FAB60u}, // start of trans
+    {0x002FB1E0u, 0x002FABD0u}, // trans+0x70 (same code)
+    {0x002FC500u, 0x002FBEF0u}, // start of trans
+    {0x002FD610u, 0x002FD000u}, // start of main
+    {0x002FDF00u, 0x002FD8F0u}, // start of trans
     {0x00308CA0u, 0x00308690u}, // start of task_move
     {0x00309620u, 0x00309010u}, // start of task_init
+    {0x0030AC00u, 0x0030A5F0u}, // start of trans
+    {0x0030D740u, 0x0030D130u}, // start of trans
     {0x0030EC50u, 0x0030E640u}, // start of Cms_MovieSetImage
     {0x0030F9F0u, 0x0030F3E0u}, // start of Cms_MovieGetPicture
+    {0x00310B60u, 0x00310550u}, // start of back_image_entry
+    {0x00310C18u, 0x00310608u}, // back_image_entry+0xb8 (same code)
+    {0x00329B90u, 0x00329570u}, // start of trans_main
+    {0x0032AB00u, 0x0032A3C0u}, // start of trans_alert_disp
     {0x0032AFA0u, 0x0032A860u}, // start of move_start_menu
     {0x0032B170u, 0x0032AA30u}, // start of move_alert_disp
     {0x0032B330u, 0x0032ABF0u}, // start of move_memcd_check
     {0x0032B7D0u, 0x0032B190u}, // start of move_init
+    {0x00334C00u, 0x00334430u}, // start of spr_gp_disp
+    {0x00335B90u, 0x003353C0u}, // start of Spr_trans_sub
+    {0x00335F60u, 0x00335790u}, // start of map_entry
+    {0x0033601Cu, 0x0033584Cu}, // map_entry+0xbc (same code)
+    {0x00336590u, 0x00335CC0u}, // start of move_main
+    {0x00336860u, 0x00335F90u}, // start of main_loop
+    {0x0033CA60u, 0x0033C190u}, // start of disp_sub
+    {0x0033CC40u, 0x0033C370u}, // start of disp_button_help
+    {0x0033CE40u, 0x0033C570u}, // start of disp
+    {0x00347F80u, 0x00347690u}, // start of image_entry
+    {0x00348360u, 0x00347A10u}, // start of move_main
+    {0x00348BD0u, 0x00348280u}, // start of Story_task_main
+    {0x00349000u, 0x003486B0u}, // start of menu_trans
     {0x00349270u, 0x00348920u}, // start of trans
     {0x00349390u, 0x00348A40u}, // start of main
+    {0x003503F0u, 0x0034FAA0u}, // start of arena_memo_trans
+    {0x00350780u, 0x0034FE30u}, // start of mission_memo_trans
+    {0x00350A20u, 0x003500D0u}, // start of trans
+    {0x00363E80u, 0x00363530u}, // start of move_main
+    {0x00363FC0u, 0x00363670u}, // start of main_loop
+    {0x003641E0u, 0x00363890u}, // start of Subtitle_task_main
+    {0x003DB080u, 0x003DA450u}, // start of salvo_paper_entry
+    {0x003DB180u, 0x003DA550u}, // start of result_img_entry
+    {0x003DBAE0u, 0x003DAEB0u}, // start of save_screen
+    {0x003DD0E0u, 0x003DC4B0u}, // start of move_main
+    {0x003E3660u, 0x003E2A30u}, // start of trans
+    {0x003EC7A0u, 0x003EBB70u}, // start of trans
+    {0x003F57C0u, 0x003F4B90u}, // start of trans
+    {0x003F8960u, 0x003F7D30u}, // start of trans_game
+    {0x003F9440u, 0x003F87D0u}, // start of trans_cheat
+    {0x003F9D30u, 0x003F92D0u}, // start of trans_pic
+    {0x003FA0B0u, 0x003F9650u}, // start of trans_art
+    {0x003FB290u, 0x003FA830u}, // start of trans_top
+    {0x003FB6BCu, 0x003FAC5Cu}, // trans_top+0x42c (same code)
     {0x004852B8u, 0x00484848u}, // data area089_colosseum_info+0x28
+    {0x004B0D90u, 0x004B0310u}, // data cam_mode_dir
+    {0x004B1CC0u, 0x004B1238u}, // data dir_y_rev
     {0x004BC400u, 0x004BB980u}, // data Pad
     {0x004BD2ECu, 0x004BC86Cu}, // data Pad+0xeec
     {0x004BE2DAu, 0x004BD85Au}, // data Global+0xda
@@ -50,6 +151,7 @@ inline constexpr SorIndirizzo kSorIndirizziUsa[] = {
     {0x004BE2E8u, 0x004BD868u}, // data Global+0xe8
     {0x004BE2F5u, 0x004BD875u}, // data Global+0xf5
     {0x004BE304u, 0x004BD884u}, // data Global+0x104
+    {0x004BE318u, 0x004BD898u}, // data Global+0x118
     {0x004BE564u, 0x004BDAE4u}, // data Global+0x364
     {0x004C8B40u, 0x004C80C0u}, // data Camera
     {0x004D3930u, 0x004D2EB0u}, // data Scene+0x320
@@ -57,11 +159,14 @@ inline constexpr SorIndirizzo kSorIndirizziUsa[] = {
     {0x004E8080u, 0x004E7600u}, // data Act_atr
     {0x004EA16Cu, 0x004E96ECu}, // data System+0x2c
     {0x004EA170u, 0x004E96F0u}, // data System+0x30
+    {0x004ECD3Cu, 0x004EC2BCu}, // data System+0x2bfc
     {0x004FF5C0u, 0x004FEB40u}, // data Audience+0xca0
+    {0x004FFB00u, 0x004FF080u}, // data Cockpit+0x4f0
     {0x00523230u, 0x005227B0u}, // data Camera_ctrl
     {0x00551402u, 0x00550982u}, // data Configdata+0x2
     {0x00551409u, 0x00550989u}, // data Configdata+0x9
     {0x0055140Au, 0x0055098Au}, // data Configdata+0xa
+    {0x0055140Du, 0x0055098Du}, // data Configdata+0xd
     {0x00551418u, 0x00550998u}, // data Configdata+0x18
     {0x00551A44u, 0x00550FC4u}, // data Configdata+0x644
     {0x00551A54u, 0x00550FD4u}, // data Configdata+0x654

@@ -27,6 +27,12 @@ set(PS2X_ENABLE_FFMPEG ON CACHE BOOL "" FORCE)
 set(PS2X_ENABLE_SCCACHE OFF CACHE BOOL "" FORCE)
 set(PS2X_ENABLE_AGRESSIVE_LOGS OFF CACHE BOOL "" FORCE)
 
+# raylib with its own settings (config.h, read by raylib's CMake) except two: its F12 screenshot and Ctrl+F12 GIF
+# (screenshot000.png in the game folder, black when the video card draws). F12 is our photo key (sor_foto.cpp).
+set(CUSTOMIZE_BUILD ON CACHE BOOL "" FORCE)
+set(SUPPORT_SCREEN_CAPTURE OFF CACHE BOOL "" FORCE)
+set(SUPPORT_GIF_RECORDING OFF CACHE BOOL "" FORCE)
+
 add_subdirectory("${SOR_PS2RECOMP}" "${CMAKE_BINARY_DIR}/ps2recomp" EXCLUDE_FROM_ALL)
 # Come rogue-galaxy-recomp: con clang su MinGW l'LTO del runtime rompe il TLS.
 set_property(TARGET ps2_runtime PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE OFF)
@@ -63,6 +69,14 @@ target_compile_options(soundtouch PRIVATE -O3 -ffast-math)
 
 add_executable(sor "${CMAKE_CURRENT_SOURCE_DIR}/main_sor.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/sor_hle.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/sor_profilo.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/sor_prove.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/sor_tasti.cpp"    # the keyboard and controller mapping (launcher: CONTROLS > KEYBOARD / CONTROLLER), read by ps2_pad.cpp
+    "${CMAKE_CURRENT_SOURCE_DIR}/sor_foto.cpp"     # the photo key (F12): the photos folder
+    "${CMAKE_CURRENT_SOURCE_DIR}/sor_inizio.cpp"   # the start screen in the game window (test: start-screen.on)
+    "${CMAKE_CURRENT_SOURCE_DIR}/sor_settings.cpp" # the start screen's SETTINGS page
+    "${CMAKE_CURRENT_SOURCE_DIR}/sor_azioni.cpp"   # SETTINGS > OPTIONS: UPDATES and REPORT A PROBLEM (windows.h)
+    "${CMAKE_CURRENT_SOURCE_DIR}/sor_disco.cpp"    # the disc chosen at START when the game starts with no launcher (windows.h)
+    "${CMAKE_CURRENT_SOURCE_DIR}/sor_mods.cpp"     # MODS: MODS FOLDER and CUSTOM KIT (raylib's PNG, no windows.h)
+    "${CMAKE_CURRENT_SOURCE_DIR}/sor_vibra.cpp"    # the controller's vibration through XInput (launcher: CONTROLS > VIBRATION)
+    "${CMAKE_CURRENT_SOURCE_DIR}/sor_mouse_raw.cpp" # the mouse movement read as it arrives (raw input, own thread)
     "${CMAKE_CURRENT_SOURCE_DIR}/sor_mouse.cpp"    # mouse look (launcher: CONTROLS > MOUSE LOOK), the pointer, the picture after Alt+Tab
     "${CMAKE_CURRENT_SOURCE_DIR}/sor_film_hd.cpp"  # HD replacement films from the mods folder (a mod: no film is shipped)
     "${CMAKE_CURRENT_SOURCE_DIR}/sor_trucchi.cpp"  # debug cheats, only with SOR_CHEATS (the launcher's hidden DEBUG page)
@@ -71,7 +85,12 @@ add_executable(sor "${CMAKE_CURRENT_SOURCE_DIR}/main_sor.cpp" "${CMAKE_CURRENT_S
     "${CMAKE_CURRENT_SOURCE_DIR}/sor_camera.cpp"   # debug free camera, only with SOR_FREECAM=1 (same page)
     "${CMAKE_CURRENT_SOURCE_DIR}/sor_vignetta.cpp"   # screen veil off, only with SOR_NO_VIGNETTE=1 (GRAPHICS page, VIGNETTE)
     "${CMAKE_CURRENT_SOURCE_DIR}/sor_vu1.cpp"        # SOR_VU1: PCSX2's microVU from sor-vu.dll (loaded at run time), or both VU1s compared
-    "${CMAKE_CURRENT_SOURCE_DIR}/sor_audio.cpp")     # smooth audio through SoundTouch (OPTIONS page, SMOOTH AUDIO; SOR_AUDIO_STRETCH=0 = off)
+    "${CMAKE_CURRENT_SOURCE_DIR}/sor_audio.cpp"      # smooth audio through SoundTouch (OPTIONS page, SMOOTH AUDIO; SOR_AUDIO_STRETCH=0 = off)
+    "${CMAKE_CURRENT_SOURCE_DIR}/sor_texturetag.cpp" # texture tags: who draws each texture (only with MODS > SAVE TEXTURES)
+    "${CMAKE_CURRENT_SOURCE_DIR}/sor_oim.cpp"        # the European disc's pictures replaced from mods\oim (PNG)
+    "${CMAKE_CURRENT_SOURCE_DIR}/sor_upscale.cpp"    # the HUD sheet made sharp on the player's PC
+    "${CMAKE_CURRENT_SOURCE_DIR}/sor_fogli.cpp"      # our words on the pictures read from the player's disc
+    "${CMAKE_CURRENT_SOURCE_DIR}/sor.rc")            # the manifest (sor.manifest): UTF-8 paths, for game folders with any letters
 # The black box (Iris Insight: a picture and a short report when the game freezes, crashes or slows down) is
 # built only into my local test builds: its licence is not the GPL, so it is not in this repository. Without
 # it, or with -DSOR_NO_BLACKBOX=ON (the published package), sor_blackbox_off.cpp stands in and does nothing.
@@ -85,7 +104,7 @@ else()
 endif()
 # ffmpeg: headers and libraries for sor_film_hd.cpp. user32/gdi32 come from the toolchain's defaults and raylib: named
 # here they would come before raylib, and Windows' CloseWindow would win over raylib's (lld warns "duplicate symbol").
-target_link_libraries(sor PRIVATE sor_generated ps2_runtime ffmpeg soundtouch)
+target_link_libraries(sor PRIVATE sor_generated ps2_runtime ffmpeg soundtouch comdlg32 bcrypt ole32 uuid) # comdlg32: the window to choose a file; ole32 and uuid: the one to choose a folder (OPTIONS > SAVES)
 # Engine panel (F12, only with SOR_DEBUG_PANEL=1): PS2Recomp's "Runtime Debugger", ImGui drawn with raylib.
 if(PS2X_ENABLE_DEBUG_UI AND TARGET rlImGui)
     target_sources(sor PRIVATE "${SOR_PS2RECOMP}/ps2xRuntime/src/lib/ps2_debug_panel.cpp")
@@ -102,4 +121,9 @@ if(SOR_REGION_USA)
     target_compile_definitions(sor PRIVATE SOR_REGION_USA=1)
     set_target_properties(sor PROPERTIES OUTPUT_NAME sor-usa)
 endif()
+# Keyboards that do not answer made the start 40 seconds long: sor_joystick.c gives GLFW the controllers without asking them.
+target_sources(sor PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/sor_joystick.c")
+set(SOR_GLFW "${CMAKE_BINARY_DIR}/_deps/raylib-src/src/external/glfw")
+set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/sor_joystick.c" PROPERTIES
+    INCLUDE_DIRECTORIES "${SOR_GLFW}/include;${SOR_GLFW}/src" COMPILE_DEFINITIONS "UNICODE;_UNICODE;WINVER=0x0501;_GLFW_WIN32")
 target_link_options(sor PRIVATE -static -Wl,--allow-multiple-definition -Wl,-Map=${SOR_EXE_NAME}.map)

@@ -33,14 +33,15 @@ To undo them: `git -C thirdparty/PS2Recomp checkout -- . && git -C thirdparty/PS
 | `0021-version-2.9.patch` | The changes of 2.7 to 2.9 in the runtime: the black box pictures taken from the video card (`gs_pcsx2_mirror`), the films a texture pack can replace, and the other fixes in [CHANGELOG.md](../CHANGELOG.md). |
 | `0022-version-2.9.3.patch` | The changes of 2.9.3: the VU0 instruction `vclipw` and three others now give the PS2's numbers (the forest's water, the stretched crowd), the film number read where the European or the American game keeps it, and the other fixes in [CHANGELOG.md](../CHANGELOG.md). |
 | `0023-version-2.9.5.patch` | The changes of 2.9.4 and 2.9.5: the runtime's own RPC pools leave the game's heap for PS2 kernel memory the game never uses (`g_rpcPoolBase`, set by `pc/main_sor.cpp`). In the last chapter (area 088) one of them overwrote a drawing packet, and every other frame lost the HUD, the text, the fog and the menus: the flicker fixed in 2.9.4. A drawing chain cut short is now counted and reported, and with the video card F3 also saves what is drawn. |
+| `0024-version-2.9.6.patch` | The changes of 2.9.6 in the runtime: the disc's files read from an installed folder, vibration, the frame counter on F6, the picture after minimizing with Vulkan, and the other fixes in [CHANGELOG.md](../CHANGELOG.md). |
 
 Outside the patches, in `pc/`: `sor_hle.cpp` finds files by reading the disc image's
-ISO9660 index, can skip the movies for tests (`SOR_SENZAFILMATI`): `classMOVIE_TASK::task_init` closes the task at once, and keeps the video mode in `settings.ini`; `main_sor.cpp` places the
+ISO9660 index, can skip the movies for tests (`SOR_SENZAFILMATI`: `classMOVIE_TASK::task_init` closes the task at once), and keeps the video mode in `settings.ini`; `main_sor.cpp` places the
 stacks and the heap; `sor_profilo.cpp` is a sampling profiler (`SOR_PROFILO`, read with
 `strumenti/profilo.py`). In `strumenti/stubs_da_analyzer.py`, `InitAlarm` is left to the
 runtime: translated, it made every `SetAlarm` fail. `sceGsSetDefLoadImage`, instead, stays
-translated: the game sends by itself the packet that function fills. `main_sor.cpp` also stops
-Esc from closing the window: Esc is ○. `sceVu0*` also stay translated: the runtime's `sceVu0MulMatrix` multiplies in the opposite order from the original.
+translated: the game itself sends the packet that function fills. `main_sor.cpp` also stops
+Esc from closing the window: Esc is Start. `sceVu0*` also stay translated: the runtime's `sceVu0MulMatrix` multiplies in the opposite order from the original.
 
 `widescreen_gen.py`, run by `compila_pc.sh` after each translation, writes three choices into the translated code: the wide camera (the values of PCSX2's widescreen patch for SLES-52950, by sergx12, widened again for 21:9), the 60 Hz start (`SOR_60HZ`: the game's video mode byte, 0x551402) and the steady picture (PCSX2's No-Interlacing patch for this disc, 0x1e9384; `SOR_INTERLACE=1` brings the original back). `sor_monitor_off.cpp` stands in for the monitor of my local test builds, which is not in this repository.
 

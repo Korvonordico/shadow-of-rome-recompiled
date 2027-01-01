@@ -8,35 +8,136 @@
 00120190	00120190	after mwInit+0x1fecc (code without debug info, same code)
 00120dd8	00120dd8	after mwInit+0x20b14 (code without debug info, same code)
 00124028	00124028	after mwInit+0x23d64 (code without debug info, same code)
+001378e0	001378e0	start of entry
+0013d940	0013d940	start of cap_logo_trans
+0013da70	0013da70	start of title_trans
+0013df3c	0013df3c	title_trans+0x4cc (same code)
 0013fb60	0013fb60	start of task_move
 001465b0	00146570	start of make_view_matF
 00146aa0	00146a60	start of make_view_mat
 00146c04	00146bc4	make_view_mat+0x164 (same code)
 00146f90	00146f50	start of set
+00175dc0	00175d60	start of lockon_check_manual
 001e7250	001e7140	start of area_init
 001e757c	001e746c	area_init+0x32c (same code)
 001e7584	001e7474	area_init+0x334 (same code)
 001e8f50	001e8e40	start of vsync_callback
 001e92d0	001e91c0	start of wbuf_swap
 001e9430	001e9320	start of init
+001fdab0	001fd9a0	start of Lock_on_cursor_disp
+00200d90	00200a10	start of draw_life_gauge
+00201d9c	00201a1c	select_cursor_disp+0x1bc (same code)
+00201e70	00201af0	select_cursor_disp+0x290 (same code)
+00201f2c	00201bac	select_cursor_disp+0x34c (same code)
+00204dc0	00204a40	start of entry_arrow_icon
+00205018	00204c98	entry_arrow_icon+0x258 (same code)
+00205024	00204ca4	entry_arrow_icon+0x264 (same code)
+00205038	00204cb8	entry_arrow_icon+0x278 (same code)
+002064f0	00206170	start of entry_new_salvo_name
+00207490	00207110	start of level_disp_trans
+00208ac0	002086b0	start of level_disp_move
+00209880	00209450	start of entry_number
+0020c230	0020be00	start of entry
+0020cda0	0020c970	start of race_mode_disp
+0020d024	0020cbf4	race_mode_disp+0x284 (same code)
+0020d138	0020cd08	race_mode_disp+0x398 (same code)
+0020e3f0	0020dfc0	start of entry01_boss_life_gauge
+0020eed0	0020eaa0	start of entry01_npc_life_gauge
+0020f400	0020efd0	start of entry00_life_gauge
+002109b8	00210588	entry00_life_gauge+0x15b8 (same code)
+00210fc0	00210b90	entry00_life_gauge+0x1bc0 (same code)
+00211b60	00211730	start of move00_normal_gauge
+00213190	00212d60	start of Num_print
+002133f0	00212fc0	start of tutorial_only_check
+00215120	00214cf0	start of disp_char_sub
+00215244	00214e14	disp_char_sub+0x124 (same code)
+00215264	00214e34	disp_char_sub+0x144 (same code)
+00215ab4	00215684	disp+0x234 (same code)
+00215be0	002157b0	start of selbgcursor_disp
+0021607c	00215c4c	selcursor_disp+0xcc (same code)
+00216150	00215d20	start of button_disp
+00216290	00215e60	start of font_prim_move_sub
+002164c8	00216098	font_prim_move_sub+0x238 (same code)
+00216600	002161d0	font_prim_move_sub+0x370 (same code)
+00216a80	00216650	start of print_move_sub
+00216fb4	00216b84	print_move_sub+0x534 (same code)
+00216fc4	00216b94	print_move_sub+0x544 (same code)
+00216fe0	00216bb0	print_move_sub+0x560 (same code)
+00217024	00216bf4	print_move_sub+0x5a4 (same code)
+00217084	00216c54	print_move_sub+0x604 (same code)
+002170bc	00216c8c	print_move_sub+0x63c (same code)
+002183d0	00217fa0	start of mess_print
+00219580	00219150	start of init
 00229890	00229430	start of set_mastervol
+0024b590	0024b130	start of Emnpc_damage_result_check
+00263110	00262ca0	start of move_type0b
+00264be0	00264770	start of move_type07
 00269450	00268fe0	start of move
 00281e30	002819c0	start of Dvd_iWakeupCmsThread
+002a0130	0029fcc0	start of CPK_close_partial_decode
 002e4960	002e43f0	start of apply_effect
 002e5460	002e4ef0	start of move
 002f2520	002f1fb0	start of config_update
+002f26d0	002f2160	start of config_reset
+002f5f30	002f59d0	start of move_direct
+002f6210	002f5cb0	start of move_main
 002f7460	002f6f00	start of set_bgm_volume
+002fb170	002fab60	start of trans
+002fb1e0	002fabd0	trans+0x70 (same code)
+002fc500	002fbef0	start of trans
+002fd610	002fd000	start of main
+002fdf00	002fd8f0	start of trans
 00308ca0	00308690	start of task_move
 00309620	00309010	start of task_init
+0030ac00	0030a5f0	start of trans
+0030d740	0030d130	start of trans
 0030ec50	0030e640	start of Cms_MovieSetImage
 0030f9f0	0030f3e0	start of Cms_MovieGetPicture
+00310b60	00310550	start of back_image_entry
+00310c18	00310608	back_image_entry+0xb8 (same code)
+00329b90	00329570	start of trans_main
+0032ab00	0032a3c0	start of trans_alert_disp
 0032afa0	0032a860	start of move_start_menu
 0032b170	0032aa30	start of move_alert_disp
 0032b330	0032abf0	start of move_memcd_check
 0032b7d0	0032b190	start of move_init
+00334c00	00334430	start of spr_gp_disp
+00335b90	003353c0	start of Spr_trans_sub
+00335f60	00335790	start of map_entry
+0033601c	0033584c	map_entry+0xbc (same code)
+00336590	00335cc0	start of move_main
+00336860	00335f90	start of main_loop
+0033ca60	0033c190	start of disp_sub
+0033cc40	0033c370	start of disp_button_help
+0033ce40	0033c570	start of disp
+00347f80	00347690	start of image_entry
+00348360	00347a10	start of move_main
+00348bd0	00348280	start of Story_task_main
+00349000	003486b0	start of menu_trans
 00349270	00348920	start of trans
 00349390	00348a40	start of main
+003503f0	0034faa0	start of arena_memo_trans
+00350780	0034fe30	start of mission_memo_trans
+00350a20	003500d0	start of trans
+00363e80	00363530	start of move_main
+00363fc0	00363670	start of main_loop
+003641e0	00363890	start of Subtitle_task_main
+003db080	003da450	start of salvo_paper_entry
+003db180	003da550	start of result_img_entry
+003dbae0	003daeb0	start of save_screen
+003dd0e0	003dc4b0	start of move_main
+003e3660	003e2a30	start of trans
+003ec7a0	003ebb70	start of trans
+003f57c0	003f4b90	start of trans
+003f8960	003f7d30	start of trans_game
+003f9440	003f87d0	start of trans_cheat
+003f9d30	003f92d0	start of trans_pic
+003fa0b0	003f9650	start of trans_art
+003fb290	003fa830	start of trans_top
+003fb6bc	003fac5c	trans_top+0x42c (same code)
 004852b8	00484848	data area089_colosseum_info+0x28
+004b0d90	004b0310	data cam_mode_dir
+004b1cc0	004b1238	data dir_y_rev
 004bc400	004bb980	data Pad
 004bd2ec	004bc86c	data Pad+0xeec
 004be2da	004bd85a	data Global+0xda
@@ -44,6 +145,7 @@
 004be2e8	004bd868	data Global+0xe8
 004be2f5	004bd875	data Global+0xf5
 004be304	004bd884	data Global+0x104
+004be318	004bd898	data Global+0x118
 004be564	004bdae4	data Global+0x364
 004c8b40	004c80c0	data Camera
 004d3930	004d2eb0	data Scene+0x320
@@ -51,11 +153,14 @@
 004e8080	004e7600	data Act_atr
 004ea16c	004e96ec	data System+0x2c
 004ea170	004e96f0	data System+0x30
+004ecd3c	004ec2bc	data System+0x2bfc
 004ff5c0	004feb40	data Audience+0xca0
+004ffb00	004ff080	data Cockpit+0x4f0
 00523230	005227b0	data Camera_ctrl
 00551402	00550982	data Configdata+0x2
 00551409	00550989	data Configdata+0x9
 0055140a	0055098a	data Configdata+0xa
+0055140d	0055098d	data Configdata+0xd
 00551418	00550998	data Configdata+0x18
 00551a44	00550fc4	data Configdata+0x644
 00551a54	00550fd4	data Configdata+0x654

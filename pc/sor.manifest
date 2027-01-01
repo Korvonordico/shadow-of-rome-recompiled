@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!-- sor.exe / sor-usa.exe (embedded by sor.rc). The only setting: the process code page is UTF-8, so the paths the
+     launcher passes (game folder, disc image) keep every letter, also those outside the Windows language's code page
+     (Cyrillic on an English Windows, Japanese, Greek...). Without it they became "?" and the game could not open its
+     own files. Windows 10 1903 and later; older Windows ignore it and keep the old behaviour. -->
+<assembly manifestVersion="1.0" xmlns="urn:schemas-microsoft-com:asm.v1">
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <activeCodePage xmlns="http://schemas.microsoft.com/SMI/2019/WindowsSettings">UTF-8</activeCodePage>
+    </windowsSettings>
+  </application>
+</assembly>

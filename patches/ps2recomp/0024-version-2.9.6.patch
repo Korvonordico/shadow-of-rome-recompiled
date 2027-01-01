@@ -1,0 +1,462 @@
+diff --git a/ps2xIOP/src/emulator/imports/iop_cdvd.cpp b/ps2xIOP/src/emulator/imports/iop_cdvd.cpp
+index ad58fb4..cf07da4 100644
+--- a/ps2xIOP/src/emulator/imports/iop_cdvd.cpp
++++ b/ps2xIOP/src/emulator/imports/iop_cdvd.cpp
+@@ -18,6 +18,11 @@
+ #include <utility>
+ #include <vector>
+ 
++// Shadow of Rome port: the European disc installed on the PC (pc/sor_hle.cpp). When the CD image is its index
++// (sor-eu.index, the disc's first sectors), sectors are read from the installed archives through this instead.
++extern "C" bool sorLocalEU(unsigned lsn, unsigned count, void *out);
++extern "C" bool sorLocalFind(const char *, unsigned *, unsigned *, bool *);
++
+ namespace ps2x::iop::detail
+ {
+     namespace
+@@ -600,6 +605,21 @@ namespace ps2x::iop::detail
+                 return false;
+ 
+             const std::string guestPath = memory.readString(nameAddress, 1024u);
++            // Imported discs use the same physical sector numbers as the EE, not the host directory order.
++            const auto image = std::filesystem::u8path(host.hostPath(HostPathKind::CdImage)).filename();
++            if (image == "sor.index" || image == "sor-eu.index")
++            {
++                unsigned sector, size;
++                bool directory;
++                if (!sorLocalFind(guestPath.c_str(), &sector, &size, &directory)) return false;
++                std::array<uint8_t, 32u> result{};
++                writeLe32(result.data(), sector);
++                writeLe32(result.data() + 4u, size);
++                auto leaf = normalizedIsoComponent(guestPath.substr(guestPath.find_last_of("/\\:") + 1));
++                std::memcpy(result.data() + 8, leaf.data(), std::min<size_t>(16, leaf.size()));
++                result[24] = directory ? 2 : 0;
++                return memory.writeRam(resultAddress, result.data(), result.size());
++            }
+             IsoNode *node = findVirtualIsoNode(guestPath);
+             if (!node)
+                 return false;
+@@ -669,7 +689,12 @@ namespace ps2x::iop::detail
+ 
+             bool read = false;
+             const std::string imagePath = host.hostPath(HostPathKind::CdImage);
+-            if (!imagePath.empty())
++            // The installed European disc: its sectors come from the installed archives, never from a virtual disc.
++            const auto leaf = std::filesystem::u8path(imagePath).filename();
++            const bool installed = leaf == "sor.index" || leaf == "sor-eu.index";
++            if (installed)
++                read = sorLocalEU(lsn, sectors, bytes.data());
++            else if (!imagePath.empty())
+             {
+                 if (imageHandle == 0u)
+                     imageHandle = host.openHostFile(imagePath);
+@@ -685,7 +710,7 @@ namespace ps2x::iop::detail
+                 }
+             }
+ 
+-            if (!read && buildVirtualIso())
++            if (!read && !installed && buildVirtualIso())
+             {
+                 read = true;
+                 for (uint32_t sector = 0u; sector < sectors; ++sector)
+diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/Helpers/Support.h b/ps2xRuntime/src/lib/Kernel/Stubs/Helpers/Support.h
+index 689014d..7dfbc65 100644
+--- a/ps2xRuntime/src/lib/Kernel/Stubs/Helpers/Support.h
++++ b/ps2xRuntime/src/lib/Kernel/Stubs/Helpers/Support.h
+@@ -4,9 +4,20 @@
+ #include <cstdio>
+ #include <cstdlib>
+ 
++// Shadow of Rome port: the European disc installed on the PC (pc/sor_hle.cpp). When the CD image is its index
++// (sor-eu.index, the disc's first sectors), sectors are read from the installed archives through this instead.
++extern "C" bool sorLocalEU(unsigned lsn, unsigned count, void *out);
++extern "C" unsigned sorLocalSectors();
++
+ namespace
+ {
+     constexpr uint32_t kCdSectorSize = 2048;
++    constexpr uint64_t kInstalledEUSectors = 2285929; // the installed European disc: the end of IMAGE2.IMG
++
++    bool isInstalledDiscIndex(const std::filesystem::path &image)
++    {
++        return image.filename() == "sor-eu.index" || image.filename() == "sor.index";
++    }
+     constexpr uint32_t kCdPseudoLbnStart = 0x00100000;
+ 
+     struct CdFileEntry
+@@ -191,6 +202,11 @@ namespace
+         {
+             return false;
+         }
++        if (isInstalledDiscIndex(imagePath))
++        {
++            totalSectorsOut = imagePath.filename() == "sor.index" ? sorLocalSectors() : kInstalledEUSectors;
++            return totalSectorsOut != 0;
++        }
+ 
+         if (!g_cdImageSizeValid || g_cdImageSizePath != imagePath)
+         {
+@@ -482,6 +498,13 @@ namespace
+                 }
+             }
+ 
++            if (isInstalledDiscIndex(cdImage))
++            {
++                const bool ok = static_cast<uint64_t>(sectors) * kCdSectorSize == byteCount && sorLocalEU(lbn, sectors, dst);
++                g_lastCdError = ok ? 0 : -1;
++                return ok;
++            }
++
+             const uint64_t offset = static_cast<uint64_t>(lbn) * kCdSectorSize;
+             return readHostRange(cdImage, offset, dst, byteCount);
+         }
+diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/Pad.cpp b/ps2xRuntime/src/lib/Kernel/Stubs/Pad.cpp
+index c4f233e..b38d52b 100644
+--- a/ps2xRuntime/src/lib/Kernel/Stubs/Pad.cpp
++++ b/ps2xRuntime/src/lib/Kernel/Stubs/Pad.cpp
+@@ -1,6 +1,7 @@
+ #include "Common.h"
+ #include "Pad.h"
+ 
++#include <algorithm>
+ #include <atomic>
+ #include <chrono>
+ #include <cstdio>
+@@ -11,6 +12,8 @@
+ // sor: momento del primo filmato saltato (ms); ancora delle voci "m<secondi>:<tasto>" di SOR_TASTI.
+ std::atomic<long long> g_sorAncoraMs{0};
+ std::atomic<uint64_t> g_sorContaPad{0};
++void sorVibra(int port, bool small, uint8_t big); // sor: pc/sor_vibra.cpp, the controller's motors
++static uint8_t g_sorAllineo[2][6] = {{0, 1, 0xFF, 0xFF, 0xFF, 0xFF}, {0, 1, 0xFF, 0xFF, 0xFF, 0xFF}}; // sor: scePadSetActAlign
+ 
+ namespace ps2_stubs
+ {
+@@ -797,17 +800,43 @@ namespace ps2_stubs
+         setReturnS32(ctx, 0);
+     }
+ 
++    // sor: the controller's vibration. scePadSetActAlign(port, slot, align[6]) says which of the 6 bytes goes to which
++    // motor (0 = the small one, on or off; 1 = the big one, 0-255; 0xFF = none); scePadSetActDirect(port, slot, data[6])
++    // gives the bytes. pc/sor_vibra.cpp turns them into XInput (launcher: CONTROLS > VIBRATION).
+     void scePadSetActAlign(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+     {
+-        (void)rdram;
+         (void)runtime;
++        const int port = static_cast<int>(getRegU32(ctx, 4));
++        const uint8_t *align = getMemPtr(rdram, getRegU32(ctx, 6));
++        if (align && port >= 0 && port < 2)
++        {
++            for (int i = 0; i < 6; ++i)
++                g_sorAllineo[port][i] = align[i];
++            std::printf("[sor] vibration: port %d motors %02x %02x %02x %02x %02x %02x\n", port, align[0], align[1], align[2],
++                        align[3], align[4], align[5]);
++            std::fflush(stdout);
++        }
+         setReturnS32(ctx, 1);
+     }
+ 
+     void scePadSetActDirect(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+     {
+-        (void)rdram;
+         (void)runtime;
++        const int port = static_cast<int>(getRegU32(ctx, 4));
++        const uint8_t *data = getMemPtr(rdram, getRegU32(ctx, 6));
++        if (data && port >= 0 && port < 2)
++        {
++            bool small = false;
++            uint8_t big = 0;
++            for (int i = 0; i < 6; ++i)
++            {
++                if (g_sorAllineo[port][i] == 0)
++                    small = small || (data[i] & 1) != 0; // bit 0 only, as the real pad and PCSX2
++                else if (g_sorAllineo[port][i] == 1)
++                    big = std::max(big, data[i]);
++            }
++            sorVibra(port, small, big);
++        }
+         setReturnS32(ctx, 1);
+     }
+ 
+diff --git a/ps2xRuntime/src/lib/gs/gs_frontend.cpp b/ps2xRuntime/src/lib/gs/gs_frontend.cpp
+index 0898972..017cdd7 100644
+--- a/ps2xRuntime/src/lib/gs/gs_frontend.cpp
++++ b/ps2xRuntime/src/lib/gs/gs_frontend.cpp
+@@ -16,6 +16,13 @@
+ #include <map>
+ #include <mutex>
+ 
++// sor (texture-tag, 19/11/2026): with SAVE TEXTURES on (SORGS_TEXDUMP=1) pc/sor_texturetag.cpp sets this and learns,
++// at every textured draw, which texture is used (its TEX0 and the VRAM copy kept here). nullptr = off: one test of a
++// pointer per draw, nothing else. g_sorTexTagGen counts the writes into the VRAM (uploads and copies).
++void (*g_sorTexTagDraw)(const GS &gs, const GSContext &ctx, const GSPrimReg &prim, const GSTexaReg &texa,
++                        const GSTexClutReg &texclut) = nullptr;
++std::atomic<uint32_t> g_sorTexTagGen{0};
++
+ // sor: conteggi di quello che il gioco disegna, per il rapporto ogni 10 s.
+ namespace
+ {
+@@ -1519,6 +1526,8 @@ void GS::writeRegisterUnlocked(uint8_t regAddr, uint64_t value)
+     case GS_REG_TRXDIR:
+     {
+         m_trxdir = static_cast<uint32_t>(value & 0x3);
++        if (g_sorTexTagDraw) // sor (texture-tag): the VRAM may change
++            g_sorTexTagGen.fetch_add(1u, std::memory_order_relaxed);
+ 
+         if (m_backend)
+         {
+@@ -1716,6 +1725,8 @@ void GS::vertexKick(bool drawing)
+         sorGsTuttiAdc(buildDrawBatch(needed));
+     if (drawing && m_backend)
+     {
++        if (g_sorTexTagDraw && m_prim.tme) // sor (texture-tag): which texture this draw uses (SAVE TEXTURES only)
++            g_sorTexTagDraw(*this, m_ctx[m_prim.ctxt ? 1 : 0], m_prim, m_texa, m_texclut);
+         static const bool s_sorConta = std::getenv("SOR_GSDISEGNI") != nullptr;
+         if (sorGpuDrawsWindow() && !s_sorConta)
+         {
+@@ -1787,6 +1798,8 @@ void GS::vertexKick(bool drawing)
+ 
+ void GS::processImageData(const uint8_t *data, uint32_t sizeBytes)
+ {
++    if (g_sorTexTagDraw) // sor (texture-tag): the VRAM changes
++        g_sorTexTagGen.fetch_add(1u, std::memory_order_relaxed);
+     if (m_backend)
+         m_backend->UploadImage(data, sizeBytes);
+ }
+diff --git a/ps2xRuntime/src/lib/gs/gs_pcsx2_mirror.cpp b/ps2xRuntime/src/lib/gs/gs_pcsx2_mirror.cpp
+index 468626a..2f8a806 100644
+--- a/ps2xRuntime/src/lib/gs/gs_pcsx2_mirror.cpp
++++ b/ps2xRuntime/src/lib/gs/gs_pcsx2_mirror.cpp
+@@ -19,6 +19,7 @@
+ #endif
+ 
+ extern "C" void *GetWindowHandle(void); // raylib
++extern bool sorWidescreenOn(); // main_sor.cpp
+ extern std::atomic<uint32_t> g_sorVblankUs; // EeScheduler.cpp: 20000 PAL, 16667 NTSC
+ // VSYNC: the screen's pace (sor-gs.dll's sorgs_pace), read by the game's clock (EeScheduler.cpp); 0 = the game's own.
+ static std::atomic<long long (*)(unsigned int)> s_sorPaceFn{nullptr};
+@@ -54,11 +55,13 @@ namespace
+     // sor-gs.dll's sorgs_wireframe (DEBUG page, WIREFRAME): -1 not asked for, 0 this renderer cannot, 1 done.
+     // Read without the lock by F7 (sorGpuWireframeKey).
+     std::atomic<int (*)(int)> s_wireFn{nullptr};
++    std::atomic<int (*)(int)> s_osdFn{nullptr}; // sorgs_osd: the OSD on and off with F6 (sorGpuOsdKey)
+     std::atomic<bool> s_wireOk{false}; // the GS is open and can draw wires (DirectX 11)
+     float s_upscale = 1.0f;
+     int s_renderer = 1;
+     int s_attach = 0; // 1: draw inside the game's window; 0: a window of its own (side by side, for tests)
+     std::atomic<bool> s_drawsWindow{false}; // read without the lock, at every draw
++    std::atomic<bool> s_wideWindow{false}; // last aspect requested from the DLL, including film/auto overrides
+     unsigned long long s_dropped = 0;
+     std::string s_dir;
+     unsigned s_field = 0;
+@@ -193,6 +196,18 @@ namespace
+         }
+         if (!on)
+             return false;
++        // In 4:3 mode (SOR_WIDESCREEN=0), sor-gs.dll's SORGS_LOADING43 heuristic must not squeeze
++        // bottom-right text (which misfired on Secrets of Rome "BACK" -> "BAΔ" in 4:3 GPU mode).
++        // Respect an explicit user override; leave 16:9/21:9 untouched so NOW LOADING is not regressed.
++        if (!::sorWidescreenOn())
++        {
++            const char *l43 = std::getenv("SORGS_LOADING43");
++            if (!l43 || !*l43)
++            {
++                _putenv("SORGS_LOADING43=0");
++                SetEnvironmentVariableA("SORGS_LOADING43", "0");
++            }
++        }
+         sorReshadeBeforeGs(dir, s_renderer);
+         HMODULE dll = LoadLibraryA((dir + "sor-gs.dll").c_str());
+         if (!dll)
+@@ -210,6 +225,7 @@ namespace
+         s_grabFn = reinterpret_cast<GrabFn>(GetProcAddress(dll, "sorgs_grab"));
+         s_wideFn = reinterpret_cast<void (*)(int)>(GetProcAddress(dll, "sorgs_wide"));
+         s_wireFn.store(reinterpret_cast<int (*)(int)>(GetProcAddress(dll, "sorgs_wireframe")));
++        s_osdFn.store(reinterpret_cast<int (*)(int)>(GetProcAddress(dll, "sorgs_osd")));
+         s_sorPaceFn.store(reinterpret_cast<long long (*)(unsigned int)>(GetProcAddress(dll, "sorgs_pace")));
+         if (!s_open || !s_regs || !s_gif || !s_vsync)
+             return false;
+@@ -279,6 +295,22 @@ bool sorGpuDrawsWindow()
+     return s_drawsWindow.load(std::memory_order_acquire);
+ }
+ 
++bool sorGpuWideWindow()
++{
++    return sorGpuDrawsWindow() && s_wideWindow.load(std::memory_order_acquire);
++}
++
++// The photo key (pc/sor_foto.cpp): the video card's picture, at the resolution it draws at, saved as a PNG by
++// sor-gs.dll's own thread after the next frame. False when the video card does not draw the window.
++bool sorGpuPhoto(const char *path)
++{
++    std::lock_guard<std::recursive_mutex> lk(s_lock);
++    if (!s_drawsWindow.load(std::memory_order_acquire) || !s_snap || !path)
++        return false;
++    s_snap(path);
++    return true;
++}
++
+ // A small picture of what the video card shows (about 320 wide, RGBA), for the black box: true when there is a new one
+ // since the last call. The first call turns the copies on in sor-gs.dll (5 a second); without the black box, never.
+ bool sorGpuGrab(std::vector<uint8_t> &rgba, uint32_t &width, uint32_t &height)
+@@ -424,6 +456,7 @@ void sorGpuMirrorVblank(const GSRegisters *priv)
+         {
+             s_sent = wide;
+             s_wideFn(wide);
++            s_wideWindow.store(wide != 0, std::memory_order_release);
+             if (s_tempi)
+             {
+                 std::printf("[wide] frame %llu: %s\n", s_frames, wide ? "wide" : "4:3");
+@@ -470,6 +503,33 @@ void sorGpuWireframeKey()
+     std::fflush(stdout);
+ }
+ 
++// F6 while playing (ps2_runtime.cpp, main thread; Shift+F6 is the VU1 check): the OSD of the GRAPHICS page's OSD row
++// (frames per second and the frame-time graph, drawn by sor-gs.dll) on and off at once, and the choice kept in
++// launcher.ini for the next start (the author, 15/12/2026, report 2: a player could not turn it off). sor-gs.dll keeps
++// the state (SORGS_OSD at the start, then each F6). No s_lock: sorgs_osd only stores a request for the GS thread.
++std::atomic<bool> g_sorOsdChiesto{false}; // tests: the remote's "osd" (pc/sor_prove.cpp), read by the window loop
++void sorGpuOsdKey()
++{
++    int (*fn)(int) = s_osdFn.load();
++    if (!fn)
++    {
++        std::printf("[sor] F6: no OSD here (it needs GRAPHICS on a video card renderer, and the game started)\n");
++        std::fflush(stdout);
++        return;
++    }
++    const int on = fn(-1);
++    if (on < 0)
++    {
++        std::printf("[sor] F6: the OSD cannot change now (the video card's GS is not open)\n");
++        std::fflush(stdout);
++        return;
++    }
++    std::printf("[sor] F6: OSD %s\n", on ? "on" : "off");
++    std::fflush(stdout);
++    extern bool sorSettingsSaveOsd(bool on); // pc/sor_settings.cpp: osd= in launcher.ini
++    sorSettingsSaveOsd(on != 0);
++}
++
+ void sorGpuMirrorClose()
+ {
+     std::lock_guard<std::recursive_mutex> lk(s_lock);
+diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
+index 649ecc4..21abc5f 100644
+--- a/ps2xRuntime/src/lib/ps2_runtime.cpp
++++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
+@@ -458,7 +458,7 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
+     static std::vector<uint8_t> s_scratch;
+     static std::vector<uint8_t> s_uploadBuffer(DEFAULT_FB_SIZE, 0u);
+ 
+-    const uint64_t currentTick = rt->eeScheduler().currentVSyncTick();
++    const uint64_t currentTick = rt->memory().gs().vsyncTick.load(std::memory_order_acquire);
+     if (sorGpuDrawsWindow()) // sor: PCSX2's GS draws in this window; each frame still counts (tests, black box)
+     {
+         static uint64_t s_gpuSeen = 0;
+@@ -520,7 +520,7 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
+                                                    &sourceFbp,
+                                                    &usedPreferredDisplaySource))
+     {
+-        Image blank = GenImageColor(FB_WIDTH, FB_HEIGHT, MAGENTA);
++        Image blank = GenImageColor(FB_WIDTH, FB_HEIGHT, BLACK); // sor: was MAGENTA, a pink flash before the first picture
+         UpdateTexture(tex, blank.data);
+         UnloadImage(blank);
+         outWidth = FB_WIDTH;
+@@ -2428,7 +2428,7 @@ bool PS2Runtime::eeCheckpointDue(uint32_t cycles) noexcept
+ 
+ [[noreturn]] void PS2Runtime::eeWaitVSyncTicks(uint32_t ticks, uint32_t resumePc)
+ {
+-    const uint64_t currentTick = m_eeScheduler->currentVSyncTick();
++    const uint64_t currentTick = m_memory.gs().vsyncTick.load(std::memory_order_acquire);
+     const uint64_t waitTicks = std::max<uint64_t>(1u, ticks);
+     m_eeScheduler->waitVSync(currentTick + waitTicks - 1u,
+                              0,
+@@ -2669,9 +2669,23 @@ void PS2Runtime::run()
+         const float srcHeight = static_cast<float>(std::max<uint32_t>(1u, presentHeight));
+         const float screenWidth = static_cast<float>(GetScreenWidth());
+         const float screenHeight = static_cast<float>(GetScreenHeight());
+-        // sor: la PS2 mostra sempre l'immagine in 4:3, qualunque sia la larghezza del buffer.
+-        const float dstHeight = std::min(screenHeight, screenWidth * 3.0f / 4.0f);
+-        const float dstWidth = dstHeight * 4.0f / 3.0f;
++        // CPU only: match the shape used by SetWindowSize and the HUD. As on GPU,
++        // hold 4:3 for 15 vblanks after the last movie picture, not 15 window polls.
++        float aspect = 4.0f / 3.0f;
++        if (presentWidth != 0u)
++        {
++            extern bool sorWidescreenOn(), sorUltrawideOn(), sorSuperwideOn();
++            extern std::atomic<unsigned> g_sorFilmFourThree;
++            static unsigned seenFilm = 0;
++            static uint64_t filmUntil = 0;
++            const uint64_t tick = m_memory.gs().vsyncTick.load(std::memory_order_acquire);
++            const unsigned film = g_sorFilmFourThree.load(std::memory_order_relaxed);
++            if (film != seenFilm) { seenFilm = film; filmUntil = tick + 15u; }
++            if (sorWidescreenOn() && tick >= filmUntil)
++                aspect = (sorSuperwideOn() ? 96.0f : sorUltrawideOn() ? 64.0f : 48.0f) / 27.0f;
++        }
++        const float dstHeight = std::min(screenHeight, screenWidth / aspect);
++        const float dstWidth = dstHeight * aspect;
+         const Rectangle srcRect{0.0f, 0.0f, srcWidth, srcHeight};
+         const Rectangle dstRect{
+             (screenWidth - dstWidth) * 0.5f,
+@@ -2694,16 +2708,31 @@ void PS2Runtime::run()
+             extern void sorGsTuttiTasto();
+             sorGsTuttiTasto(); // sor: every primitive of 4 frames in a file (gs/gs_bande.cpp, PROCESSOR only)
+         }
+-        if (IsKeyPressed(KEY_F6))
++        extern std::atomic<bool> g_sorOsdChiesto; // sor: gs/gs_pcsx2_mirror.cpp (tests: the remote's "osd")
++        const bool shiftF6 = IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT);
++        if (IsKeyPressed(KEY_F6) && shiftF6)
+         {
+             extern void sorVu1ProvaTasto();
+-            sorVu1ProvaTasto(); // sor: the exact VU1, checked against the fast one, on and off (vu/ps2_vu1_core.cpp)
++            sorVu1ProvaTasto(); // sor: Shift+F6, the exact VU1, checked against the fast one, on and off (vu/ps2_vu1_core.cpp)
++        }
++        else if ((IsKeyPressed(KEY_F6) && !shiftF6) || g_sorOsdChiesto.exchange(false))
++        {
++            extern void sorGpuOsdKey();
++            sorGpuOsdKey(); // sor: F6, the OSD on and off while playing, kept for the next start (gs/gs_pcsx2_mirror.cpp)
+         }
+         if (IsKeyPressed(KEY_F7))
+         {
+             extern void sorGpuWireframeKey();
+             sorGpuWireframeKey(); // sor: the DEBUG page's WIREFRAME view on and off (gs_pcsx2_mirror.cpp)
+         }
++        extern void sorVibraTurno(bool focused);
++        sorVibraTurno(IsWindowFocused() && !IsWindowHidden()); // sor: motors off when the game stops asking or the window loses the focus (pc/sor_vibra.cpp)
++        extern std::atomic<bool> g_sorScattoChiesto; // sor: pc/sor_foto.cpp (tests: the remote's "scatto")
++        if ((IsKeyPressed(KEY_F12) && !m_debugUiDrawCallback) || g_sorScattoChiesto.exchange(false))
++        {
++            extern void sorFotoTasto();
++            sorFotoTasto(); // sor: the photo key, in the photos folder (pc/sor_foto.cpp); F12 is the engine panel when it is on
++        }
+         if (IsKeyPressed(KEY_F11) || ((IsKeyDown(KEY_LEFT_ALT) || IsKeyDown(KEY_RIGHT_ALT)) && IsKeyPressed(KEY_ENTER)))
+         {
+             extern void sorSchermoIntero(void *);
+diff --git a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp b/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
+index 596cfe0..88b8e56 100644
+--- a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
++++ b/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
+@@ -1661,18 +1661,19 @@ void VU1Interpreter::resume(uint8_t *vuCode, uint32_t codeSize,
+     run(vuCode, codeSize, vuData, dataSize, gs, memory, maxCycles);
+ }
+ 
+-// sor: F6 in the game window (the author, 9/11: the water in chapter 4 is wrong with the video card and with the processor;
++// sor: Shift+F6 in the game window (F6 alone turns the OSD on and off since 15/12/2026; the author, 9/11: the water in
++// chapter 4 is wrong with the video card and with the processor;
+ // SOR_VU1LENTO from the start is too slow to get there). While it is on, every VU1 program runs as with SOR_VU1VERIFICA:
+ // the exact interpreter draws (its result is kept) and the fast translation is compared with it, each difference written
+-// in the log ("VU1 DIFFERENZA ingresso ..."). Slow while on; F6 again goes back to the fast way.
++// in the log ("VU1 DIFFERENZA ingresso ..."). Slow while on; Shift+F6 again goes back to the fast way.
+ static std::atomic<bool> g_sorVu1Prova{false};
+ 
+ void sorVu1ProvaTasto()
+ {
+     const bool on = !g_sorVu1Prova.load();
+     g_sorVu1Prova.store(on);
+-    std::printf(on ? "[sor] F6: VU1 exact check on: the exact interpreter draws and the fast one is compared with it (slow; F6 again to stop)\n"
+-                   : "[sor] F6: VU1 exact check off: the fast way again\n");
++    std::printf(on ? "[sor] Shift+F6: VU1 exact check on: the exact interpreter draws and the fast one is compared with it (slow; Shift+F6 again to stop)\n"
++                   : "[sor] Shift+F6: VU1 exact check off: the fast way again\n");
+     std::fflush(stdout);
+ }
+ 

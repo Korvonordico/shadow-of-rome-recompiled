@@ -5,7 +5,7 @@
 #include "runtime/ee_scheduler.h"
 #include "raylib.h"
 #include "blackbox/blackbox.h"
-#include "../ps2recomp/ps2xRuntime/src/lib/Kernel/Stubs/Pad.h" // getPadDebugSnapshot: the buttons the game reads
+#include "../thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/Stubs/Pad.h" // getPadDebugSnapshot: the buttons the game reads
 
 #include <atomic>
 #include <chrono>
