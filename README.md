@@ -86,12 +86,12 @@ The [download](../../releases/latest) holds only the program. The game's data st
 > **Made in my free time**, with limited means: there are no deadlines, and I can't promise that every idea will arrive.<br>
 > **Want to help?** Fork it, fix something, add something, make a mod: you don't need to ask first. Even a small mistake is worth an [issue](../../issues).
 
-## Video: the PS2 original next to the PC port
+## Video: the first arena in 2.9.6
 
 <p align="center">
-  <a href="https://www.youtube.com/watch?v=2GsRxUH3Ctk"><img src="https://img.youtube.com/vi/2GsRxUH3Ctk/maxresdefault.jpg" width="80%" alt="Video: Shadow of Rome on PS2 next to Shadow of Rome Recompiled on PC, the first arena side by side (opens YouTube)"></a>
+  <a href="https://www.youtube.com/watch?v=Km-jfR5B8lo"><img src="https://img.youtube.com/vi/Km-jfR5B8lo/maxresdefault.jpg" width="80%" alt="Video: the first arena of Shadow of Rome played on PC with version 2.9.6 (opens YouTube)"></a>
 </p>
-<p align="center"><sub>The same first arena, played twice: PlayStation 2 on the left, PC on the right.<br>Click the picture to watch it on YouTube.</sub></p>
+<p align="center"><sub>Five minutes of the game on PC, without commentary.<br>Click the picture to watch it on YouTube.</sub></p>
 
 <p align="center"><img src="docs/look/sec-new.jpg" width="100%" alt="What's new"></p>
 
